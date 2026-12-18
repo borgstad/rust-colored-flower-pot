@@ -113,7 +113,7 @@ store.define(["lagoon", "ndvi"], "(nir-red)/(nir+red)",
 
 Key mappings refer to `collection`, `datetime`, `item` or `asset`. Duplicate
 mapped dataset keys fail. Keep enough observation keys to distinguish the
-selected Items. Packed TIFFs need unique logical band names in `eo:bands`.
+selected Items. Packed TIFFs need unique logical band names in `bands` or `eo:bands`.
 Common names take precedence over names. An unnamed single band uses its asset
 name. The regular tile requests use these logical names without physical band
 parameters. STAC calibration supplies scaled values. Local raster registrations
@@ -286,6 +286,7 @@ For an Item with red, green and blue assets, the RGB template is:
 
 By default, discovery includes assets declaring TIFF media types. When media
 type is absent, `.tif`/`.tiff` hrefs or `raster:bands` identify raster candidates.
+A `bands` array alone does not mark a raster candidate.
 Non-TIFF media types such as PNG thumbnails are skipped. An Item may expose at
 most 16 raster assets. Optional `"assets": ["red", "green"]` in source options restricts the catalog
 to named assets. Absent names are skipped. It does not select a rendering.
@@ -312,20 +313,28 @@ use the common methods, CORS policies, validation and cache behavior.
 | `bbox`, `geometry`                                                | Two-dimensional WGS84 bbox and Polygon/MultiPolygon discovery footprint, retained in public metadata. Dateline-crossing bboxes are accepted.                    |
 | Asset key, `href`                                                 | Private native source location. Requested keys absent from an Item are skipped. Default TIFF discovery or an optional asset allowlist.                          |
 | `file:checksum` or explicit `revisions`                           | Verified SHA-256 content revision.                                                                                                                              |
-| `raster:bands`                                                    | Array position becomes one-based band. `scale` defaults to 1 and `offset` to 0, applied after alignment in f64. Nonfinite results are invalid.                  |
+| `raster:bands` without 1.1.0 `bands`                              | Array position becomes one-based band. `scale` defaults to 1 and `offset` to 0, applied after alignment in f64. Nonfinite results are invalid.                  |
 | `raster:bands[].nodata`                                           | Numeric or `nan`/`inf`/`-inf` declaration. If present it must match embedded GDAL nodata before interpolation. Embedded masks/alpha/nodata govern coverage.     |
-| `eo:bands`                                                        | Band `name` and `common_name` aliases in metadata. Select rendering bands by index. If both EO/raster arrays exist their lengths must match.                    |
+| `eo:bands` without 1.1.0 `bands`                                  | Band `name` and `common_name` aliases in metadata. Select rendering bands by index. If both EO/raster arrays exist their lengths must match.                    |
+| `bands` on 1.1.0 Item assets                                      | Replaces `raster:bands` and `eo:bands` on that asset. Array position becomes one-based band. `name` is a metadata alias as in `eo:bands`.                       |
+| Band `eo:common_name`, `raster:scale`, `raster:offset`, `nodata`  | Same rules as `common_name`, `scale`, `offset` and `nodata` above. An absent or null member uses the asset value. `name` is never inherited.                    |
+| Asset `eo:common_name`, `raster:scale`, `raster:offset`, `nodata` | On 1.1.0 Items, defaults for `bands` entries. Without any band array they describe band 1. Ignored when only `raster:bands` or `eo:bands` exist.                |
 | Projection `proj:code`, `proj:epsg`, `proj:wkt2`, `proj:projjson` | Discovery CRS descriptor, asset values taking precedence over Item values. Actual raster georeferencing remains authoritative. Declarations do not override it. |
 | Search `bbox`, `datetime`, `collections`, `ids`, `limit`          | Sent to the provider's search/index. `datetime` accepts an RFC3339 instant or interval with one open `..` endpoint.                                             |
 | Search response `links[rel=next]`                                 | GET or POST pagination, including POST `body` and `merge`. Relative asset links use each Item's self URL, otherwise the page URL.                               |
 
 No full STAC schema validation is performed. Other descriptive fields/extensions
 are ignored. Query/filter/sort extensions, 3D bboxes, null footprints, collection
-asset inheritance, cloud-native S3 reads, and core STAC 1.1 unified `bands` are
-outside the documented field contract. An `s3:` asset reference can be consumed
-with a signer that resolves it to a private HTTPS URL. Supply `raster:bands` or
-`eo:bands` for multiband assets. An asset without either declares band 1 only.
-STAC footprints describe discovery, not a pixel clipping mask.
+asset inheritance and cloud-native S3 reads are outside the documented field
+contract. `bands` in Item properties is ignored, and assets do not inherit
+`nodata`, `raster:scale`, `raster:offset` or `eo:common_name` from Item
+properties. Other Band Object members, such
+as `statistics`, `data_type`, `unit` and `raster:nodata`, are ignored. Unprefixed
+`scale`, `offset` and `common_name` inside `bands` are not read. An `s3:` asset
+reference can be consumed with a signer that resolves it to a private HTTPS URL.
+Supply `bands`, `raster:bands` or `eo:bands` for multiband assets. An asset
+without any of them declares band 1 only. STAC footprints describe discovery,
+not a pixel clipping mask.
 
 ## Python applications
 
@@ -356,7 +365,10 @@ python docs/examples/stac_map.py --out build/stac-map
 
 [STAC Catalog links](https://github.com/radiantearth/stac-spec/blob/v1.0.0/catalog-spec/catalog-spec.md),
 [STAC Item fields](https://github.com/radiantearth/stac-spec/blob/v1.0.0/item-spec/item-spec.md),
+[STAC v1.1.0 band metadata](https://github.com/radiantearth/stac-spec/blob/v1.1.0/commons/common-metadata.md#bands),
 [STAC API Item Search](https://github.com/radiantearth/stac-api-spec/blob/v1.0.0/item-search/README.md),
 [Raster extension](https://github.com/stac-extensions/raster/tree/v1.1.0),
+[Raster extension v2.0.0](https://github.com/stac-extensions/raster/tree/v2.0.0),
+[EO extension v2.0.0](https://github.com/stac-extensions/eo/tree/v2.0.0)
 and [Projection extension](https://github.com/stac-extensions/projection/tree/v1.1.0)
 define the source field conventions.

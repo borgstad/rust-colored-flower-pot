@@ -1266,6 +1266,7 @@ def main():
             reference(
                 png, DATA / "green.tif", bounds_for_tile(4377, 2932, 13), "packed-band"
             )
+            legacy_green = png
             assert fetch(base + path + urlencode({**query, "band": 3}))[0] == 400
             assert fetch(base + path + "band=2")[0] == 400
             status, _, png = fetch(
@@ -1285,6 +1286,34 @@ def main():
                 )
             )
             assert status == 200 and Image.open(io.BytesIO(png)).mode == "RGB", status
+        unified = copy.deepcopy(value)
+        unified["stac_version"] = "1.1.0"
+        unified["stac_extensions"] = [
+            "https://stac-extensions.github.io/file/v2.1.0/schema.json",
+            "https://stac-extensions.github.io/eo/v2.0.0/schema.json",
+            "https://stac-extensions.github.io/raster/v2.0.0/schema.json",
+            "https://stac-extensions.github.io/projection/v1.1.0/schema.json",
+        ]
+        asset = unified["assets"]["red"]
+        del asset["raster:bands"], asset["eo:bands"]
+        asset["nodata"] = 0
+        asset["bands"] = [
+            {"eo:common_name": "red"},
+            {"eo:common_name": "green", "raster:scale": 0.1, "raster:offset": -2},
+        ]
+        with serve(["--stac-item", write("packed-unified.json", unified)]) as base:
+            assert sorted(a["asset"] for a in describe(base)["assets"]) == [
+                "green",
+                "red",
+            ]
+            status, _, png = fetch(base + path + urlencode(query))
+            assert status == 200 and png == legacy_green, status
+            reference(
+                png,
+                DATA / "green.tif",
+                bounds_for_tile(4377, 2932, 13),
+                "packed-unified-band",
+            )
 
     def collection_keys():
         values = [item("a"), item("b"), item("c")]
