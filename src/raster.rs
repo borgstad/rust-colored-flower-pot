@@ -1053,14 +1053,7 @@ impl Gdal {
         } else {
             None
         };
-        let original = path.to_string_lossy();
-        let path_string = if original.starts_with("http://") || original.starts_with("https://") {
-            format!("/vsicurl/{original}")
-        } else if let Some(remainder) = original.strip_prefix("s3://") {
-            format!("/vsis3/{remainder}")
-        } else {
-            original.into_owned()
-        };
+        let path_string = gdal_location(&path.to_string_lossy());
         let c_path = CString::new(path_string.as_bytes())
             .map_err(|_| "raster path contains a NUL byte".to_string())?;
         let handle = unsafe {
@@ -1105,6 +1098,18 @@ impl Gdal {
             }
         }
         Ok(dataset)
+    }
+}
+
+fn gdal_location(location: &str) -> String {
+    if location.starts_with("http://") || location.starts_with("https://") {
+        format!("/vsicurl/{location}")
+    } else if let Some(remainder) = location.strip_prefix("s3://") {
+        format!("/vsis3/{remainder}")
+    } else if let Some(remainder) = location.strip_prefix("gs://") {
+        format!("/vsigs/{remainder}")
+    } else {
+        location.to_owned()
     }
 }
 
@@ -1571,5 +1576,24 @@ mod tests {
         let bounds = mercator_tile_bounds(0.0, 0.0, 0);
         assert!((bounds[0] + bounds[2]).abs() < 1e-8);
         assert!((bounds[1] + bounds[3]).abs() < 1e-8);
+    }
+
+    #[test]
+    fn maps_remote_locations_to_gdal_paths() {
+        for (location, expected) in [
+            (
+                "http://127.0.0.1:8080/a.tif",
+                "/vsicurl/http://127.0.0.1:8080/a.tif",
+            ),
+            (
+                "https://example.test/a.tif",
+                "/vsicurl/https://example.test/a.tif",
+            ),
+            ("s3://bucket/key/a.tif", "/vsis3/bucket/key/a.tif"),
+            ("gs://bucket/key/a.tif", "/vsigs/bucket/key/a.tif"),
+            ("/tmp/a.tif", "/tmp/a.tif"),
+        ] {
+            assert_eq!(gdal_location(location), expected);
+        }
     }
 }

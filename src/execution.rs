@@ -987,8 +987,10 @@ pub fn is_remote(path: &Path) -> bool {
     path.starts_with("http://")
         || path.starts_with("https://")
         || path.starts_with("s3://")
+        || path.starts_with("gs://")
         || path.starts_with("/vsicurl/")
         || path.starts_with("/vsis3/")
+        || path.starts_with("/vsigs/")
 }
 
 fn env_usize(name: &str, default: usize, minimum: usize, maximum: usize) -> Result<usize> {
@@ -1193,6 +1195,8 @@ mod tests {
     fn recognizes_supported_remote_paths() {
         assert!(is_remote(Path::new("https://example.test/a.tif")));
         assert!(is_remote(Path::new("s3://bucket/a.tif")));
+        assert!(is_remote(Path::new("gs://bucket/a.tif")));
+        assert!(is_remote(Path::new("/vsigs/bucket/a.tif")));
         assert!(!is_remote(Path::new("/tmp/a.tif")));
     }
 
