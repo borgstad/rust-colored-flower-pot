@@ -322,53 +322,7 @@ impl Selection {
                         http_url(&href)?;
                     }
                 }
-                let raster_bands = a["raster:bands"].as_array();
-                let eo_bands = a["eo:bands"].as_array();
-                let count = raster_bands
-                    .map(Vec::len)
-                    .or_else(|| eo_bands.map(Vec::len))
-                    .unwrap_or(1);
-                if count == 0
-                    || count > 256
-                    || raster_bands
-                        .zip(eo_bands)
-                        .is_some_and(|(r, e)| r.len() != e.len())
-                {
-                    return Err("invalid STAC band descriptors".into());
-                }
-                let mut bands = Vec::new();
-                for n in 0..count {
-                    let r = raster_bands.and_then(|b| b.get(n)).unwrap_or(&Value::Null);
-                    let e = eo_bands.and_then(|b| b.get(n)).unwrap_or(&Value::Null);
-                    let scale = r
-                        .get("scale")
-                        .map(|v| v.as_f64().ok_or("invalid STAC scale"))
-                        .transpose()?
-                        .unwrap_or(1.);
-                    let offset = r
-                        .get("offset")
-                        .map(|v| v.as_f64().ok_or("invalid STAC offset"))
-                        .transpose()?
-                        .unwrap_or(0.);
-                    let nodata = r["nodata"].clone();
-                    if !(nodata.is_null()
-                        || nodata.is_number()
-                        || matches!(nodata.as_str(), Some("nan" | "inf" | "-inf")))
-                    {
-                        return Err("invalid STAC nodata".into());
-                    }
-                    if !scale.is_finite() || !offset.is_finite() {
-                        return Err("invalid STAC scale or offset".into());
-                    }
-                    bands.push(Band {
-                        band: n + 1,
-                        name: e["name"].as_str().map(Into::into),
-                        common_name: e["common_name"].as_str().map(Into::into),
-                        scale,
-                        offset,
-                        nodata,
-                    });
-                }
+                let bands = asset_bands(item["stac_version"] == "1.1.0", a)?;
                 let crs = [a, properties]
                     .into_iter()
                     .find_map(|source| {
@@ -749,6 +703,98 @@ impl Selection {
     }
 }
 
+/// On 1.1.0 Items, `bands` supersedes the legacy arrays and inherits asset-level fields.
+fn asset_bands(stac_1_1: bool, asset: &Value) -> Result<Vec<Band>> {
+    let legacy = !asset["raster:bands"].is_null() || !asset["eo:bands"].is_null();
+    let fields: Vec<_> = if stac_1_1 && (!asset["bands"].is_null() || !legacy) {
+        let entries = match &asset["bands"] {
+            // Asset-level fields alone describe a single band.
+            Value::Null => std::slice::from_ref(&Value::Null),
+            Value::Array(b) if (1..=256).contains(&b.len()) && b.iter().all(Value::is_object) => b,
+            _ => return Err("invalid STAC band descriptors".into()),
+        };
+        entries
+            .iter()
+            .map(|b| {
+                let inherited = |key: &str| {
+                    [b, asset]
+                        .into_iter()
+                        .find_map(|s| s.get(key).filter(|v| !v.is_null()))
+                };
+                (
+                    b["name"].as_str(),
+                    [b, asset]
+                        .into_iter()
+                        .find_map(|s| s["eo:common_name"].as_str()),
+                    inherited("raster:scale"),
+                    inherited("raster:offset"),
+                    inherited("nodata"),
+                )
+            })
+            .collect()
+    } else {
+        let raster_bands = asset["raster:bands"].as_array();
+        let eo_bands = asset["eo:bands"].as_array();
+        let count = raster_bands
+            .map(Vec::len)
+            .or_else(|| eo_bands.map(Vec::len))
+            .unwrap_or(1);
+        if count == 0
+            || count > 256
+            || raster_bands
+                .zip(eo_bands)
+                .is_some_and(|(r, e)| r.len() != e.len())
+        {
+            return Err("invalid STAC band descriptors".into());
+        }
+        (0..count)
+            .map(|n| {
+                let r = raster_bands.and_then(|b| b.get(n)).unwrap_or(&Value::Null);
+                let e = eo_bands.and_then(|b| b.get(n)).unwrap_or(&Value::Null);
+                (
+                    e["name"].as_str(),
+                    e["common_name"].as_str(),
+                    r.get("scale"),
+                    r.get("offset"),
+                    r.get("nodata"),
+                )
+            })
+            .collect()
+    };
+    fields
+        .into_iter()
+        .enumerate()
+        .map(|(n, (name, common_name, scale, offset, nodata))| {
+            let scale = scale
+                .map(|v| v.as_f64().ok_or("invalid STAC scale"))
+                .transpose()?
+                .unwrap_or(1.);
+            let offset = offset
+                .map(|v| v.as_f64().ok_or("invalid STAC offset"))
+                .transpose()?
+                .unwrap_or(0.);
+            let nodata = nodata.cloned().unwrap_or_default();
+            if !(nodata.is_null()
+                || nodata.is_number()
+                || matches!(nodata.as_str(), Some("nan" | "inf" | "-inf")))
+            {
+                return Err("invalid STAC nodata".into());
+            }
+            if !scale.is_finite() || !offset.is_finite() {
+                return Err("invalid STAC scale or offset".into());
+            }
+            Ok(Band {
+                band: n + 1,
+                name: name.map(Into::into),
+                common_name: common_name.map(Into::into),
+                scale,
+                offset,
+                nodata,
+            })
+        })
+        .collect()
+}
+
 fn raster_asset(asset: &Value) -> bool {
     if let Some(kind) = asset["type"].as_str() {
         return kind
@@ -917,5 +963,332 @@ mod tests {
             assert!(http_url(url).is_err());
         }
         assert!(http_url("http://127.0.0.1:8000/search").is_ok());
+    }
+    // Synthetic metadata only: band declarations are parsed without reading raster bytes.
+    fn unified(fields: Value) -> Value {
+        let mut value = item("a", "2021-01-01T00:00:00Z");
+        value["stac_version"] = json!("1.1.0");
+        let asset = value["assets"]["red"].as_object_mut().unwrap();
+        asset.retain(|key, _| ["href", "file:checksum"].contains(&key.as_str()));
+        asset.extend(fields.as_object().unwrap().clone());
+        value
+    }
+    fn bands(value: &Value) -> Result<Value> {
+        Selection::from_items(std::slice::from_ref(value), options())
+            .map(|s| json!(s.assets[0].bands))
+    }
+    fn multiband() -> Value {
+        unified(
+            json!({"raster:scale":0.5,"nodata":0,"bands":[{"name":"r","eo:common_name":"red"},{"name":"n","eo:common_name":"nir","raster:scale":2}]}),
+        )
+    }
+    fn band(common_name: Value, scale: f64, offset: f64, nodata: Value) -> Value {
+        json!({"band":1,"name":null,"common_name":common_name,"scale":scale,"offset":offset,"nodata":nodata})
+    }
+    #[test]
+    fn unified_bands_match_legacy_and_survive_snapshots() {
+        let legacy =
+            Selection::from_items(&[item("a", "2021-01-01T00:00:00Z")], options()).unwrap();
+        let value = unified(
+            json!({"bands":[{"name":"B04","eo:common_name":"red","raster:scale":0.1,"raster:offset":-1,"nodata":0}]}),
+        );
+        let s = Selection::from_items(&[value], options()).unwrap();
+        assert_eq!(json!(s.assets[0].bands), json!(legacy.assets[0].bands));
+        assert_eq!(
+            json!(s.assets[0].bands),
+            json!([{"band":1,"name":"B04","common_name":"red","scale":0.1,"offset":-1.0,"nodata":0}])
+        );
+        assert_eq!(s.id, legacy.id);
+        for selection in [s, Selection::from_items(&[multiband()], options()).unwrap()] {
+            let service = serve::Service::new(selection, None);
+            let restored = serve::Service::from_snapshot(&service.snapshot()).unwrap();
+            assert_eq!(restored.selection.id, service.selection.id);
+            assert_eq!(
+                json!(restored.assets()[0].bands),
+                json!(service.assets()[0].bands)
+            );
+        }
+    }
+    #[test]
+    fn unified_bands_inherit_asset_fields() {
+        assert_eq!(
+            bands(&multiband()).unwrap(),
+            json!([
+                {"band":1,"name":"r","common_name":"red","scale":0.5,"offset":0.0,"nodata":0},
+                {"band":2,"name":"n","common_name":"nir","scale":2.0,"offset":0.0,"nodata":0},
+            ])
+        );
+        let single = unified(
+            json!({"name":"asset","eo:common_name":"red","raster:scale":0.1,"raster:offset":-1,"nodata":"nan"}),
+        );
+        let expected = json!([band(json!("red"), 0.1, -1., json!("nan"))]);
+        assert_eq!(bands(&single).unwrap(), expected);
+        let mut absent = single.clone();
+        absent["assets"]["red"]["bands"] = Value::Null;
+        assert_eq!(bands(&absent).unwrap(), expected);
+        let mut nulls = single.clone();
+        nulls["assets"]["red"]["bands"] = json!([{"name":7,"eo:common_name":7,"raster:scale":null,"raster:offset":null,"nodata":null}]);
+        assert_eq!(bands(&nulls).unwrap(), expected);
+        let ignored = unified(
+            json!({"raster:nodata":5,"bands":[{"scale":5,"offset":3,"common_name":"red","raster:nodata":5,"statistics":{"minimum":0,"maximum":1},"data_type":"uint16","unit":"m","description":"d","eo:center_wavelength":0.66,"raster:spatial_resolution":10,"raster:bits_per_sample":12,"raster:sampling":"area","raster:histogram":{"count":1,"min":0,"max":1,"buckets":[1]}}]}),
+        );
+        let default = json!([band(Value::Null, 1., 0., Value::Null)]);
+        assert_eq!(bands(&ignored).unwrap(), default);
+        let mut properties = unified(json!({}));
+        properties["properties"]["bands"] =
+            json!([{"eo:common_name":"red"},{"eo:common_name":"nir"}]);
+        assert_eq!(bands(&properties).unwrap(), default);
+    }
+    #[test]
+    fn unified_bands_follow_version_and_precedence() {
+        let legacy = bands(&item("a", "2021-01-01T00:00:00Z")).unwrap();
+        let precedence = unified(
+            json!({"bands":[{"eo:common_name":"red"}],"raster:bands":[{"scale":"x"},{}],"eo:bands":[{}]}),
+        );
+        assert_eq!(
+            bands(&precedence).unwrap(),
+            json!([band(json!("red"), 1., 0., Value::Null)])
+        );
+        let mut asset_fields = item("a", "2021-01-01T00:00:00Z");
+        for (key, value) in [
+            ("raster:scale", json!(5)),
+            ("raster:offset", json!(3)),
+            ("nodata", json!(7)),
+            ("eo:common_name", json!("nir")),
+        ] {
+            asset_fields["assets"]["red"][key] = value;
+        }
+        let mut version_1_0 = asset_fields.clone();
+        version_1_0["assets"]["red"]["bands"] = json!("ignored");
+        assert_eq!(bands(&version_1_0).unwrap(), legacy);
+        for key in ["raster:bands", "eo:bands"] {
+            version_1_0["assets"]["red"]
+                .as_object_mut()
+                .unwrap()
+                .remove(key);
+        }
+        assert_eq!(
+            bands(&version_1_0).unwrap(),
+            json!([band(Value::Null, 1., 0., Value::Null)])
+        );
+        let mut legacy_1_1 = asset_fields;
+        legacy_1_1["stac_version"] = json!("1.1.0");
+        assert_eq!(bands(&legacy_1_1).unwrap(), legacy);
+        legacy_1_1["assets"]["red"]["bands"] = Value::Null;
+        assert_eq!(bands(&legacy_1_1).unwrap(), legacy);
+    }
+    #[test]
+    fn rejects_invalid_unified_bands() {
+        let error = |fields: Value| bands(&unified(fields)).err().unwrap();
+        for value in [
+            json!([]),
+            json!({}),
+            json!("red"),
+            json!([1]),
+            json!([{}, []]),
+            json!(vec![json!({}); 257]),
+        ] {
+            assert_eq!(
+                error(json!({ "bands": value })),
+                "invalid STAC band descriptors"
+            );
+        }
+        assert!(bands(&unified(json!({ "bands": vec![json!({}); 256] }))).is_ok());
+        for (key, value, message) in [
+            ("raster:scale", json!("0.1"), "invalid STAC scale"),
+            ("raster:offset", json!([1]), "invalid STAC offset"),
+            ("nodata", json!("none"), "invalid STAC nodata"),
+            ("nodata", json!(true), "invalid STAC nodata"),
+        ] {
+            let mut declared = json!({});
+            declared[key] = value;
+            assert_eq!(error(json!({ "bands": [declared.clone()] })), message);
+            assert_eq!(error(declared.clone()), message);
+            declared["bands"] = json!([{}]);
+            assert_eq!(error(declared), message);
+        }
+    }
+    fn dataset_keys(items: &[Value]) -> Result<[Vec<String>; 2]> {
+        let options = Options {
+            discover_assets: true,
+            ..Default::default()
+        };
+        let selection = Selection::from_items(items, options)?;
+        let crate::catalog::Catalog::Stac {
+            entries, aliases, ..
+        } = crate::catalog::Catalog::stac(serve::Service::new(selection, None))?
+        else {
+            unreachable!()
+        };
+        Ok([entries, aliases].map(|keys| keys.into_keys().map(|mut k| k.pop().unwrap()).collect()))
+    }
+    // Layouts mirror real provider Items as [name, common name] pairs. Null declares no bands.
+    fn layout(assets: Value) -> Value {
+        let mut value = unified(json!({}));
+        let template = value["assets"]["red"].take();
+        value["assets"] = assets
+            .as_object()
+            .unwrap()
+            .iter()
+            .map(|(key, bands)| {
+                let mut asset = template.clone();
+                if let Some(bands) = bands.as_array() {
+                    asset["bands"] = bands
+                        .iter()
+                        .map(|b| json!({"name":b[0],"eo:common_name":b[1]}))
+                        .collect();
+                }
+                (key.clone(), asset)
+            })
+            .collect();
+        value
+    }
+    fn assert_keys(assets: Value, listed: &[&str], aliases: &[&str]) {
+        let keys = dataset_keys(&[layout(assets)]).unwrap();
+        for (actual, expected) in keys.iter().zip([listed, aliases]) {
+            let mut expected = expected.to_vec();
+            expected.sort_unstable();
+            assert_eq!(actual, &expected);
+        }
+    }
+    #[test]
+    fn shared_logical_names_fall_back_to_identifiers() {
+        let sentinel = json!({"cog":[["B01","coastal"],["B02","blue"],["B03","green"],["B04","red"],["B05","rededge"],["B06","rededge"],["B07","rededge"],["B08","nir"],["B09","nir09"],["B11","swir16"],["B12","swir22"],["B8A","nir08"]],"visual":null,"view_ready":null});
+        assert_keys(
+            sentinel,
+            &[
+                "coastal",
+                "blue",
+                "green",
+                "red",
+                "cog.B05",
+                "cog.B06",
+                "cog.B07",
+                "nir",
+                "nir09",
+                "swir16",
+                "swir22",
+                "nir08",
+                "visual",
+                "view_ready",
+            ],
+            &[
+                "cog.B01", "cog.B02", "cog.B03", "cog.B04", "cog.B08", "cog.B09", "cog.B11",
+                "cog.B12", "cog.B8A",
+            ],
+        );
+        let legion = json!({"cog":[["coastal","coastal"],["blue","blue"],["green","green"],["yellow","yellow"],["red","red"],["rededge1","rededge"],["rededge2","rededge"],["nir","nir"]],"visual":null});
+        assert_keys(
+            legion,
+            &[
+                "coastal",
+                "blue",
+                "green",
+                "yellow",
+                "red",
+                "cog.rededge1",
+                "cog.rededge2",
+                "nir",
+                "visual",
+            ],
+            &[
+                "cog.coastal",
+                "cog.blue",
+                "cog.green",
+                "cog.yellow",
+                "cog.red",
+                "cog.nir",
+            ],
+        );
+        let mut rgb = json!({"cog":[["red","red"],["green","green"],["blue","blue"],["nir","nir"]],"visual":null});
+        assert_keys(
+            rgb.clone(),
+            &["red", "green", "blue", "nir", "visual"],
+            &["cog.red", "cog.green", "cog.blue", "cog.nir"],
+        );
+        rgb["visual"] = json!([["red", "red"], ["green", "green"], ["blue", "blue"]]);
+        assert_keys(
+            rgb,
+            &[
+                "cog.red",
+                "cog.green",
+                "cog.blue",
+                "nir",
+                "visual.red",
+                "visual.green",
+                "visual.blue",
+            ],
+            &["cog.nir"],
+        );
+        let separate = json!({"red":[["red","red"]],"rededge1":[["rededge1","rededge"]],"rededge2":[["rededge2","rededge"]],"rededge3":[["rededge3","rededge"]],"visual":[["red","red"],["green","green"],["blue","blue"]]});
+        assert_keys(
+            separate,
+            &[
+                "red",
+                "rededge1",
+                "rededge2",
+                "rededge3",
+                "visual.red",
+                "green",
+                "blue",
+            ],
+            &["visual.green", "visual.blue"],
+        );
+        let mut amplitude = json!({"cog":[["amplitude",null]],"visual":null});
+        assert_keys(amplitude.clone(), &["amplitude", "visual"], &["cog"]);
+        amplitude["visual"] = json!([["amplitude", null]]);
+        assert_keys(amplitude, &["cog", "visual"], &[]);
+        assert_keys(
+            json!({"coastal":[["coastal","coastal"]]}),
+            &["coastal"],
+            &[],
+        );
+        // Synthetic edge: a repeated name gets no alias and a nameless band uses its common name.
+        assert_keys(
+            json!({"cog":[["B05","rededge"],["B05","nir"],[null,"green"]]}),
+            &["rededge", "nir", "green"],
+            &["cog.green"],
+        );
+        // Names are shared per Item, so a second Item keeps them listed.
+        let a = layout(json!({"cog":[["red","red"],["green","green"]]}));
+        let mut b = a.clone();
+        b["id"] = json!("b");
+        assert_eq!(
+            dataset_keys(&[a, b]).unwrap(),
+            [
+                ["green", "red", "green", "red"],
+                ["cog.green", "cog.red", "cog.green", "cog.red"],
+            ]
+        );
+        for (bands, message) in [
+            (
+                json!([["B05", "rededge"], ["B05", "rededge"]]),
+                "duplicate STAC logical dataset keys; supply distinct band names",
+            ),
+            (
+                json!([[null, null], ["B02", "blue"]]),
+                "multiband STAC assets require unique logical band names",
+            ),
+        ] {
+            let item = layout(json!({ "cog": bands }));
+            assert_eq!(dataset_keys(&[item]).err().unwrap(), message);
+        }
+    }
+    #[test]
+    fn bundled_examples_keep_their_keys() {
+        for (file, listed) in [
+            ("lagoon-stac.json", &["red"][..]),
+            ("lagoon-green-stac.json", &["green"]),
+            (
+                "lagoon-multispectral-stac.json",
+                &["blue", "green", "nir", "red"],
+            ),
+        ] {
+            let path = format!("{}/docs/examples/data/{file}", env!("CARGO_MANIFEST_DIR"));
+            let item = serde_json::from_str(&std::fs::read_to_string(path).unwrap()).unwrap();
+            let [keys, aliases] = dataset_keys(&[item]).unwrap();
+            assert_eq!(keys, listed, "{file}");
+            assert!(aliases.is_empty(), "{file}");
+        }
     }
 }

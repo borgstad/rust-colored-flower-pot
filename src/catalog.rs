@@ -38,6 +38,7 @@ pub(crate) enum Catalog {
         service: crate::stac::serve::Service,
         keys: Vec<KeyDefinition>,
         entries: BTreeMap<Vec<String>, (usize, usize)>,
+        aliases: BTreeMap<Vec<String>, (usize, usize)>,
     },
 }
 impl Catalog {
@@ -73,7 +74,8 @@ impl Catalog {
                 description: String::new(),
             })
             .to_vec();
-        let mut entries = BTreeMap::new();
+        let mut bands = Vec::new();
+        let (mut names, mut ids) = (BTreeMap::new(), BTreeMap::new());
         for (index, asset) in service.assets().iter().enumerate() {
             let collection = if asset.collection.is_empty() {
                 "~".into()
@@ -91,23 +93,46 @@ impl Catalog {
                     .cloned()
                     .or_else(|| (asset.bands.len() == 1).then(|| asset.asset.clone()))
                     .ok_or("multiband STAC assets require unique logical band names")?;
-                let values = vec![
-                    collection.clone(),
-                    asset.datetime.clone(),
-                    asset.item.clone(),
-                    name,
-                ];
-                if entries.insert(values, (index, band.band)).is_some() {
-                    return Err(
-                        "duplicate STAC logical dataset keys; supply distinct band names".into(),
-                    );
-                }
+                // Asset keys and band names are the spec's unique identifiers, unlike common names.
+                let id = if asset.bands.len() == 1 {
+                    asset.asset.clone()
+                } else {
+                    let label = band.name.as_ref().filter(|s| !s.is_empty());
+                    format!("{}.{}", asset.asset, label.unwrap_or(&name))
+                };
+                let [name, id] = [name, id].map(|last| {
+                    vec![
+                        collection.clone(),
+                        asset.datetime.clone(),
+                        asset.item.clone(),
+                        last,
+                    ]
+                });
+                *names.entry(name.clone()).or_insert(0) += 1;
+                *ids.entry(id.clone()).or_insert(0) += 1;
+                bands.push((name, id, (index, band.band)));
             }
         }
+        let mut entries = BTreeMap::new();
+        let mut aliases = BTreeMap::new();
+        for (name, id, target) in bands {
+            if ids[&id] == 1 {
+                aliases.insert(id.clone(), target);
+            }
+            // A shared logical name is withheld so no band silently claims it.
+            let values = if names[&name] == 1 { name } else { id };
+            if entries.insert(values, target).is_some() {
+                return Err(
+                    "duplicate STAC logical dataset keys; supply distinct band names".into(),
+                );
+            }
+        }
+        aliases.retain(|values, _| !entries.contains_key(values));
         Ok(Self::Stac {
             service,
             keys,
             entries,
+            aliases,
         })
     }
     pub fn refresh(&mut self) -> Result<()> {
@@ -329,9 +354,12 @@ impl Catalog {
                 Ok(Some((d, m, source)))
             }
             Self::Stac {
-                service, entries, ..
+                service,
+                entries,
+                aliases,
+                ..
             } => {
-                let Some(&(index, band)) = entries.get(keys) else {
+                let Some(&(index, band)) = entries.get(keys).or_else(|| aliases.get(keys)) else {
                     return Ok(None);
                 };
                 let (path, mut m) = service.descriptor_band(index, band)?;

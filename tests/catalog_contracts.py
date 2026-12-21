@@ -398,6 +398,7 @@ def main():
         )
         bad = copy.deepcopy(packed_item)
         bad["assets"]["image"]["eo:bands"][1]["common_name"] = "red"
+        bad["assets"]["image"]["eo:bands"][1]["name"] = "red"
         broken = out / "ambiguous.json"
         broken.write_text(json.dumps(bad))
         fails(

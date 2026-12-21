@@ -528,7 +528,11 @@ filtering/paging/metadata, singleband/RGB/compute rendering, asset discovery,
 request-time bands/stretch, scale/offset, private refresh and HTTP methods/CORS.
 XYZ samples and coverage use independent GDAL reads on pinned Sentinel crops.
 Previews are checked for byte equality with database-backed rendering through
-the public CLI and HTTP routes. Add `--browser` with Playwright/Chromium installed
+the public CLI and HTTP routes. A packed TIFF declared with STAC 1.1 `bands`
+must render the same tile bytes as its `raster:bands`/`eo:bands` declaration.
+Its unlisted `asset.name` identifier serves the same tile. Bands sharing a common
+name are listed, rendered and composed by identifier.
+Add `--browser` with Playwright/Chromium installed
 to verify the packaged `serve` → `connect` map, asset switching, zoom and display
 inspection without external requests. Browser checks omitted from a run are
 reported separately. Static graph checks cover nesting, shared/cyclic links,
