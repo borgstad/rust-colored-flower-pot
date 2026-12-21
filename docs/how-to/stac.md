@@ -234,6 +234,8 @@ executor. Embedded georeferencing, masks, alpha and
 nodata remain authoritative. External sidecars and VRT source graphs are not
 supported. Remote reads require HTTPS. Literal loopback HTTP is allowed for
 local adapters and tests. An `s3:` reference needs a signed HTTPS URL mapping.
+Discovery rejects `gs://` asset hrefs. Only catalog raster paths read `gs://`
+locations.
 
 The default cumulative staging budget is 512 MiB. Set
 `options.max_staged_bytes` to change it, up to 16 GiB. This budget covers all

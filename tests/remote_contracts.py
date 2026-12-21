@@ -163,6 +163,8 @@ def main():
                 {
                     "GS_ACCESS_KEY_ID": "contract-access-id",
                     "GS_SECRET_ACCESS_KEY": "contract-secret",
+                    # An inherited GS_NO_SIGN_REQUEST=YES would send unsigned requests.
+                    "GS_NO_SIGN_REQUEST": "NO",
                 },
                 "GOOG1",
             ),

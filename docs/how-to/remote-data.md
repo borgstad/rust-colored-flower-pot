@@ -40,7 +40,8 @@ GDAL accepts these credential sources:
 The [GDAL `/vsigs/` documentation](https://gdal.org/en/stable/user/virtual_file_systems.html#vsigs-google-cloud-storage-files)
 lists the full lookup order and further options, such as `GS_USER_PROJECT` for
 requester pays buckets. Google Cloud Storage locations always read through GDAL,
-not the native TIFF range reader.
+not the native TIFF range reader. `gs://` support covers raster paths
+registered in a catalog. STAC discovery still rejects `gs://` asset hrefs.
 
 ## Publish a read-only S3 snapshot
 
