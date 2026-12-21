@@ -121,8 +121,10 @@ name there. Direct serving also resolves every identifier that is not a listed
 key, so `visual.red` stays valid when another asset declares a `red` band.
 `/datasets` and ingestion use listed keys only. A listed name moves to its
 identifier when another band of the Item gains the same name, so clients that
-need stable URLs use identifiers. Bands of one packed asset need distinct names.
-Earlier releases cannot reopen databases ingested from Items with shared names.
+need stable URLs use identifiers. Bands of one packed asset whose common names
+are shared need distinct identifiers. Earlier releases still start on a
+database ingested from Items with shared names, but requests for that source
+return a JSON 400 `duplicate STAC logical dataset keys` error.
 The regular tile requests use these logical names without physical band
 parameters. STAC calibration supplies scaled values. Local raster registrations
 can declare the same semantics with `values="scaled"`.

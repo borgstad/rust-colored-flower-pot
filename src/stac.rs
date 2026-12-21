@@ -1108,12 +1108,12 @@ mod tests {
             assert_eq!(error(declared), message);
         }
     }
-    fn dataset_keys(item: &Value) -> Result<[Vec<String>; 2]> {
+    fn dataset_keys(items: &[Value]) -> Result<[Vec<String>; 2]> {
         let options = Options {
             discover_assets: true,
             ..Default::default()
         };
-        let selection = Selection::from_items(std::slice::from_ref(item), options)?;
+        let selection = Selection::from_items(items, options)?;
         let crate::catalog::Catalog::Stac {
             entries, aliases, ..
         } = crate::catalog::Catalog::stac(serve::Service::new(selection, None))?
@@ -1123,7 +1123,7 @@ mod tests {
         Ok([entries, aliases].map(|keys| keys.into_keys().map(|mut k| k.pop().unwrap()).collect()))
     }
     // Layouts mirror real provider Items as [name, common name] pairs. Null declares no bands.
-    fn layout(assets: Value) -> Result<[Vec<String>; 2]> {
+    fn layout(assets: Value) -> Value {
         let mut value = unified(json!({}));
         let template = value["assets"]["red"].take();
         value["assets"] = assets
@@ -1141,10 +1141,11 @@ mod tests {
                 (key.clone(), asset)
             })
             .collect();
-        dataset_keys(&value)
+        value
     }
     fn assert_keys(assets: Value, listed: &[&str], aliases: &[&str]) {
-        for (actual, expected) in layout(assets).unwrap().iter().zip([listed, aliases]) {
+        let keys = dataset_keys(&[layout(assets)]).unwrap();
+        for (actual, expected) in keys.iter().zip([listed, aliases]) {
             let mut expected = expected.to_vec();
             expected.sort_unstable();
             assert_eq!(actual, &expected);
@@ -1242,6 +1243,23 @@ mod tests {
             &["coastal"],
             &[],
         );
+        // Synthetic edge: a repeated name gets no alias and a nameless band uses its common name.
+        assert_keys(
+            json!({"cog":[["B05","rededge"],["B05","nir"],[null,"green"]]}),
+            &["rededge", "nir", "green"],
+            &["cog.green"],
+        );
+        // Names are shared per Item, so a second Item keeps them listed.
+        let a = layout(json!({"cog":[["red","red"],["green","green"]]}));
+        let mut b = a.clone();
+        b["id"] = json!("b");
+        assert_eq!(
+            dataset_keys(&[a, b]).unwrap(),
+            [
+                ["green", "red", "green", "red"],
+                ["cog.green", "cog.red", "cog.green", "cog.red"],
+            ]
+        );
         for (bands, message) in [
             (
                 json!([["B05", "rededge"], ["B05", "rededge"]]),
@@ -1252,7 +1270,8 @@ mod tests {
                 "multiband STAC assets require unique logical band names",
             ),
         ] {
-            assert_eq!(layout(json!({ "cog": bands })).err().unwrap(), message);
+            let item = layout(json!({ "cog": bands }));
+            assert_eq!(dataset_keys(&[item]).err().unwrap(), message);
         }
     }
     #[test]
@@ -1267,7 +1286,7 @@ mod tests {
         ] {
             let path = format!("{}/docs/examples/data/{file}", env!("CARGO_MANIFEST_DIR"));
             let item = serde_json::from_str(&std::fs::read_to_string(path).unwrap()).unwrap();
-            let [keys, aliases] = dataset_keys(&item).unwrap();
+            let [keys, aliases] = dataset_keys(&[item]).unwrap();
             assert_eq!(keys, listed, "{file}");
             assert!(aliases.is_empty(), "{file}");
         }
