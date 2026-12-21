@@ -313,7 +313,13 @@ impl Service {
                 item["properties"]["start_datetime"] = json!(asset.datetime);
                 item["properties"]["end_datetime"] = json!(asset.end_datetime);
             }
-            item["assets"][&asset.asset] = json!({"href":asset.href,"file:checksum":format!("1220{}",asset.revision),"raster:bands":asset.bands.iter().map(|b|json!({"scale":b.scale,"offset":b.offset,"nodata":b.nodata})).collect::<Vec<_>>(),"eo:bands":asset.bands.iter().map(|b|json!({"name":b.name,"common_name":b.common_name})).collect::<Vec<_>>()});
+            let mut stored = json!({"href":asset.href,"file:checksum":format!("1220{}",asset.revision),"raster:bands":asset.bands.iter().map(|b|json!({"scale":b.scale,"offset":b.offset,"nodata":b.nodata})).collect::<Vec<_>>(),"eo:bands":asset.bands.iter().map(|b|if b.added{json!({})}else{json!({"name":b.name,"common_name":b.common_name})}).collect::<Vec<_>>()});
+            if asset.bands.iter().any(|b| b.added) {
+                // Added bands stay 1.1.0 `bands`, so a restored source keys them the same way.
+                item["stac_version"] = json!("1.1.0");
+                stored["bands"] = asset.bands.iter().map(|b|json!({"name":b.name,"eo:common_name":b.common_name,"raster:scale":b.scale,"raster:offset":b.offset,"nodata":b.nodata})).collect();
+            }
+            item["assets"][&asset.asset] = stored;
         }
         json!({"items":items.into_values().collect::<Vec<_>>(),"max_staged_bytes":self.selection.options.max_staged_bytes,"asset_urls":self.asset_urls,"selection_id":self.selection.id,"search_id":self.selection.search_id})
     }

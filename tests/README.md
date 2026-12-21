@@ -532,7 +532,9 @@ the public CLI and HTTP routes. A packed TIFF declared with STAC 1.1 `bands`
 must render the same tile bytes as its `raster:bands`/`eo:bands` declaration,
 also when the `bands` move to Item properties. A single-band STAC 1.1 asset
 without `eo:bands` names keeps its asset key. Bands sharing a common name are
-listed and rendered by identifier.
+listed and rendered by identifier. Keys that existed before `bands` was read
+keep their bands beside a packed STAC 1.1 asset that repeats their names or
+whose identifiers equal them.
 Add `--browser` with Playwright/Chromium installed
 to verify the packaged `serve` → `connect` map, asset switching, zoom and display
 inspection without external requests. Browser checks omitted from a run are

@@ -1364,6 +1364,39 @@ def main():
             )
             assert status == 200 and Image.open(io.BytesIO(png)).mode == "RGB", status
 
+        def served(base):
+            keys = {}
+            for index, dataset in enumerate(describe(base)["assets"]):
+                value = metadata(base, index)["metadata"]
+                keys[dataset["asset"]] = value["stac"]["asset"], value["band"]["index"]
+            return keys
+
+        def packed(assets):
+            value = copy.deepcopy(unified)
+            visual = value["assets"].pop("red")
+            visual["bands"][0]["name"], visual["bands"][1]["name"] = "B04", "B03"
+            value["assets"] = {"visual": visual, **assets}
+            return value
+
+        single = item()["assets"]["red"]
+        del single["raster:bands"]
+        alias = {**single, "eo:bands": [{"name": "B04", "common_name": "red"}]}
+        source = write("reserved-alias.json", packed({"B04": alias}))
+        with serve(["--stac-item", source]) as base:
+            assert served(base) == {
+                "green": ("visual", 2),
+                "red": ("B04", 1),
+                "visual.B04": ("visual", 1),
+            }
+        taken = packed({"red": single, "visual.B04": single})
+        with serve(["--stac-item", write("reserved-identifier.json", taken)]) as base:
+            assert served(base) == {
+                "green": ("visual", 2),
+                "red": ("red", 1),
+                "visual.B04": ("visual.B04", 1),
+                "visual.B04.2": ("visual", 1),
+            }
+
     def single_band_keys():
         value = item()
         value["stac_version"] = "1.1.0"
