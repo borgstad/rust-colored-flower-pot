@@ -243,6 +243,7 @@ pub struct RelationalStore {
     keys: Vec<KeyDefinition>,
     depth: Cell<usize>,
     writable: bool,
+    older: Option<String>,
 }
 const META: [&str; 12] = [
     "bounds_north",
@@ -279,12 +280,7 @@ impl RelationalStore {
                 .and_then(|r| r.first())
                 .ok_or("not a Terracotta database")?,
         )?;
-        if super::major_minor(&version) != super::major_minor(&crate::settings::protocol_version())
-        {
-            return Err(format!(
-                "Version conflict: database was created in v{version}, but this is compatible with v{TERRACOTTA_COMPATIBILITY_VERSION}"
-            ));
-        }
+        let older = super::older(&version)?;
         let keys = connection
             .query(
                 "SELECT key_name, description FROM key_names ORDER BY idx",
@@ -311,7 +307,8 @@ impl RelationalStore {
             provider: path.provider,
             keys,
             depth: Cell::new(0),
-            writable,
+            writable: writable && older.is_none(),
+            older,
         })
     }
     pub fn create(path: &SqlPath, keys: &[KeyDefinition]) -> Result<Self> {
@@ -484,7 +481,7 @@ impl RelationalStore {
     }
     pub fn transaction<T>(&self, op: impl FnOnce(&Self) -> Result<T>) -> Result<T> {
         if !self.writable {
-            return Err("Database is not writable".into());
+            return Err(super::not_writable("Database is not writable", &self.older));
         }
         let depth = self.depth.get();
         let name = format!("tc_write_{depth}");
@@ -684,11 +681,21 @@ impl RelationalStore {
     }
     pub fn metadata_stored(&self, keys: &[String]) -> Result<Option<Metadata>> {
         let (p, v) = self.predicate(keys)?;
+        // psycopg2 reads float4 as PostgreSQL's own text. Widening the binary value differs.
+        let as_text = self.older.is_some() && self.provider == Provider::Postgres;
         let rows = self.connection.borrow_mut().query(
             &format!(
                 "SELECT {} FROM metadata WHERE {p} LIMIT 1",
                 META.iter()
-                    .map(|k| self.provider.quote(k))
+                    .enumerate()
+                    .map(|(i, k)| {
+                        let column = self.provider.quote(k);
+                        if as_text && ![4, 10, 11].contains(&i) {
+                            format!("CAST({column} AS TEXT)")
+                        } else {
+                            column
+                        }
+                    })
                     .collect::<Vec<_>>()
                     .join(",")
             ),
@@ -736,7 +743,10 @@ impl RelationalStore {
             return Ok(None);
         }
         if !self.writable {
-            return Err("Lazy loading requires a writable database".into());
+            return Err(super::not_writable(
+                "Lazy loading requires a writable database",
+                &self.older,
+            ));
         }
         self.transaction(|s| {
             let (p, v) = s.predicate(keys)?;
@@ -777,6 +787,7 @@ fn number(v: &V) -> Result<f64> {
     match v {
         V::Real(n) => Ok(*n),
         V::Integer(n) => Ok(*n as f64),
+        V::Text(s) => s.parse().map_err(|_| "invalid database number".into()),
         _ => Err("invalid database number".into()),
     }
 }

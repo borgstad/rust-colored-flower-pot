@@ -28,8 +28,11 @@ into a disposable database before upgrading production.
 ## Inspect and apply a historical upgrade
 
 Both profiles preserve the current Terracotta 0.10 format. A supported current
-catalog needs no upgrade for RCFP. For an older supported catalog, operate on a
-restored copy first:
+catalog needs no upgrade for RCFP. 0.8 and 0.9 catalogs are already readable as
+they are. Migrate them only for RCFP to write to them, and only after every older
+Terracotta reader and writer has stopped, because those reject the 0.10 marker.
+0.7 catalogs need migration before RCFP can read them. For an older supported
+catalog, operate on a restored copy first:
 
 ```sh
 rcfp migrate older-copy.sqlite --to 0.10.1 --dry-run

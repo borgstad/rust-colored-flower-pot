@@ -152,7 +152,8 @@ metadata encodings. Profile selection is not a database lock.
 ## Historical catalog migration
 
 Both profiles support the historical 0.7/0.8/0.9 to 0.10 migration chain. This
-is separate from adopting native mode. The 0.7 MySQL migration is unsupported. Use a separately supported export/import
+is separate from adopting native mode. Without migration, both profiles serve 0.8
+and 0.9 catalogs read-only. The 0.7 MySQL migration is unsupported. Use a separately supported export/import
 workflow for that catalog. S3 snapshots cannot be migrated in place.
 
 ```sh

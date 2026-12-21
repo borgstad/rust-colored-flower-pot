@@ -1,7 +1,8 @@
 # Upgrade from Terracotta
 
 RCFP targets Terracotta 0.10.1 through the named `terracotta` profile.
-Your supported raster files, URLs, and 0.10 catalogs can stay in place. Package,
+Your supported raster files, URLs, and 0.10 catalogs can stay in place. A 0.8 or
+0.9 catalog can be served read-only in place. Package,
 import, command, and deployment entry-point names need deliberate changes.
 Check [the support matrix](../reference/support.md) for your integration. Private
 Terracotta internals are outside the public compatibility contract.
@@ -17,7 +18,9 @@ Terracotta internals are outside the public compatibility contract.
 
 Inventory your current Terracotta and catalog versions, backend, raster locations,
 settings, scripts, imports, hosting model, and representative HTTP requests.
-A catalog older than the format accepted by Terracotta 0.10.1 needs a separate
+A 0.8 or 0.9 catalog can be served read-only as it is, see
+[Run beside a Terracotta 0.8 or 0.9 service](#run-beside-a-terracotta-08-or-09-service).
+Writing to it, or using a 0.7 catalog, needs a separate
 [schema-upgrade procedure](backup-migrate.md). Switching profiles never performs
 that upgrade.
 
@@ -35,7 +38,8 @@ python backup_catalog.py existing.sqlite trial.sqlite
 ```
 
 Use a restored copy for writes and initial exploration. Lazy metadata requests
-can write to a writable catalog. A filename that looks like a read-only task is
+can write to a writable 0.10 catalog. RCFP never writes to a 0.8 or 0.9 catalog,
+lazy metadata included. A filename that looks like a read-only task is
 not a guarantee of pure inspection. Keep the original raster paths reachable
 from both applications, and back up raster data independently if needed.
 
@@ -68,6 +72,26 @@ Keep applicable `TC_*` configuration names. Explicit CLI settings override TOML,
 which overrides environment values. Profile selection is frozen before import
 and application/driver creation. Review [configuration](../reference/configuration.md),
 TLS/credentials, [resource budgets](resources.md), profiling, and shutdown behavior.
+
+## Run beside a Terracotta 0.8 or 0.9 service
+
+RCFP can serve the live catalog of a Terracotta 0.8 or 0.9 deployment without
+migrating it. The old servers and writer keep working, and RCFP never writes to
+that catalog:
+
+```sh
+rcfp --compat-profile terracotta serve -d "postgresql://reader@db.example.com/catalog" --port 5001
+```
+
+Discovery, stored metadata and images are served. A dataset without a stored
+metadata row returns 403 until the old service fills it. A database role with
+only `SELECT` privileges is enough. Unlike the psycopg2 defaults of the old
+servers, RCFP requires verified TLS, see the
+[connection settings](remote-data.md#connect-to-sql-metadata).
+
+Do not run `rcfp migrate` on the live catalog while older Terracotta processes
+use it, because they reject the 0.10 marker. Migrate after every older reader and
+writer has stopped, then restart RCFP so that it can write.
 
 ## Validate before cutover
 

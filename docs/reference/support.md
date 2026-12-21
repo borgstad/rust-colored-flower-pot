@@ -2,8 +2,9 @@
 
 RCFP has two process profiles: default `native` and the pinned
 `terracotta` compatibility contract. The package and primary import are
-`rcfp`. HTTP protocol identity remains 0.10.1. Terracotta catalogs use format 0.10 and
-native layer catalogs use `rcfp-native-1`.
+`rcfp`. HTTP protocol identity remains 0.10.1. Terracotta catalogs use format 0.10,
+older 0.8 and 0.9 catalogs are served read-only, and native layer catalogs use
+`rcfp-native-1`.
 The package version in this site's title is supplied by Hatch VCS metadata,
 not by either compatibility identity.
 
@@ -20,8 +21,10 @@ not by either compatibility identity.
 | UTM sampler                                           | Explicit opt-in. Pixels may differ                    | Disabled to preserve profile rendering semantics                        |
 | Web Mercator fast reads/prefetch                      | Explicit opt-in                                       | Compatible opt-in paths with fallback                                   |
 
-Catalog format checks reject unsupported markers before writes. Older schemas
-need explicit migration. The compatibility profile is a public-workflow contract,
+Catalog format checks reject unsupported markers before writes. Terracotta 0.8
+and 0.9 catalogs are served read-only as they are. Writing to them, or reading a
+0.7 catalog, needs explicit migration.
+The compatibility profile is a public-workflow contract,
 not a guarantee for private backend internals. See [migration](../how-to/upgrade-terracotta.md)
 for exclusions, verification, and rollback.
 
@@ -34,7 +37,7 @@ for exclusions, verification, and rollback.
 | Linux aarch64, macOS x86_64/arm64, Windows x86_64 | Configured wheel/build and artifact-test targets. A configured lane alone is not a recorded passing run for your release                                     |
 | Native container                                  | Linux bundle with compatible container libc/native libraries. Catalog paths must refer to container-accessible rasters                                       |
 | Lambda                                            | Custom AL2023 runtime bundle, matching architecture, API Gateway v1/v2 adapters. Event/local runtime-image checks are separate from an actual AWS deployment |
-| SQL providers                                     | Provider contract tests and verified TLS configuration. Qualify the actual engine/certificates used by your deployment                                       |
+| SQL providers                                     | Provider contract tests, also for read-only 0.8 catalogs, and verified TLS. MySQL 0.8 digits differ from Terracotta 0.8. Qualify your engine/certificates    |
 | S3, role/SSO/custom endpoint, X-Ray               | Require real-service/credential-path qualification in the intended account. Local emulators do not establish that support                                    |
 | Browser                                           | Raster/client checks are separate from external basemap/token integration                                                                                    |
 

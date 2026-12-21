@@ -51,6 +51,10 @@ details in Terracotta catalogs:
   representations distinct from HTTP numeric conversion.
 - SQLite/PostgreSQL migrations are transactional. MySQL DDL can partially commit;
   the historical 0.7 MySQL migration chain is unsupported. Publish markers last.
+- 0.8 and 0.9 catalogs open read-only whatever mode is requested. Every write
+  path, lazy metadata included, must fail before SQL with the `rcfp migrate` hint.
+  Older PostgreSQL reads cast numeric metadata to text because psycopg2 reads
+  float4 as text.
 
 Remote SQLite uses read-only whole-file TTL snapshots. Validate a private new
 generation before publishing it and retain old generations while readers hold

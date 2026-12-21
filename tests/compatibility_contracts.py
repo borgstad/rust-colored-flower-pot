@@ -430,6 +430,29 @@ def run(args):
 
     case("storage.unsupported-format-write-fence", incompatible_catalog)
 
+    def older_catalog():
+        older = args.out / "older.sqlite"
+        shutil.copy2(database, older)
+        with sqlite3.connect(older) as connection:
+            connection.execute("UPDATE terracotta SET version='0.8.4'")
+        before = older.read_bytes()
+        reader = rcfp.get_driver(older)
+        assert reader.db_version == "0.8.4"
+        assert reader.get_keys() == driver.get_keys()
+        assert reader.get_datasets() == driver.get_datasets()
+        url = "/metadata/lagoon/red"
+        status, _content_type, body, _cacheable = rcfp.request(older, "GET", url)
+        assert status == 200 and body == rcfp.request(database, "GET", url)[2]
+        try:
+            reader.insert(["older", "red"], str(source), metadata=metadata)
+        except rcfp.exceptions.DatabaseNotWritableError as error:
+            assert "rcfp migrate" in str(error)
+        else:
+            raise AssertionError("older catalog was writable")
+        assert older.read_bytes() == before
+
+    case("storage.older-catalog-read-only", older_catalog)
+
     def remote_catalog():
         remote_source = args.out / "remote-source.sqlite"
         shutil.copy2(database, remote_source)

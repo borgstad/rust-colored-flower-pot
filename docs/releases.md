@@ -25,8 +25,9 @@ GeoTIFFs, or rehearse a Terracotta migration against a catalog copy.
   in the ordinary install and selected explicitly before import or process launch.
 - The Terracotta 0.10.1 profile preserves supported public workflows with RCFP
   package/import/command names. Native APIs have their own differences.
-- Catalog format upgrades are explicit, with dry-run inspection. Profile changes
-  do not migrate rasters or catalogs.
+- Catalog format upgrades are explicit, with dry-run inspection. Terracotta 0.8
+  and 0.9 catalogs are served read-only until upgraded. Profile changes do not
+  migrate rasters or catalogs.
 - Request sizes, worker/queue budgets, cache accounting, verified remote SQL TLS,
   and opt-in metrics have documented operational behavior.
 
