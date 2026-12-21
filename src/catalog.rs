@@ -73,7 +73,8 @@ impl Catalog {
                 description: String::new(),
             })
             .to_vec();
-        let mut entries = BTreeMap::new();
+        let mut bands = Vec::new();
+        let mut names = BTreeMap::new();
         for (index, asset) in service.assets().iter().enumerate() {
             let collection = if asset.collection.is_empty() {
                 "~".into()
@@ -91,17 +92,33 @@ impl Catalog {
                     .cloned()
                     .or_else(|| (asset.bands.len() == 1).then(|| asset.asset.clone()))
                     .ok_or("multiband STAC assets require unique logical band names")?;
-                let values = vec![
-                    collection.clone(),
-                    asset.datetime.clone(),
-                    asset.item.clone(),
-                    name,
-                ];
-                if entries.insert(values, (index, band.band)).is_some() {
-                    return Err(
-                        "duplicate STAC logical dataset keys; supply distinct band names".into(),
-                    );
-                }
+                // STAC keeps asset keys and band names unique, unlike common names.
+                let id = if asset.bands.len() == 1 {
+                    asset.asset.clone()
+                } else {
+                    let label = band.name.as_ref().filter(|s| !s.is_empty());
+                    format!("{}.{}", asset.asset, label.unwrap_or(&name))
+                };
+                let [name, id] = [name, id].map(|last| {
+                    vec![
+                        collection.clone(),
+                        asset.datetime.clone(),
+                        asset.item.clone(),
+                        last,
+                    ]
+                });
+                *names.entry(name.clone()).or_insert(0) += 1;
+                bands.push((name, id, (index, band.band)));
+            }
+        }
+        let mut entries = BTreeMap::new();
+        for (name, id, target) in bands {
+            // A shared logical name is withheld so no band silently claims it.
+            let values = if names[&name] == 1 { name } else { id };
+            if entries.insert(values, target).is_some() {
+                return Err(
+                    "duplicate STAC logical dataset keys; supply distinct band names".into(),
+                );
             }
         }
         Ok(Self::Stac {

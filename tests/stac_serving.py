@@ -1314,6 +1314,78 @@ def main():
                 bounds_for_tile(4377, 2932, 13),
                 "packed-unified-band",
             )
+        item_bands = copy.deepcopy(unified)
+        item_bands["properties"]["bands"] = item_bands["assets"]["red"].pop("bands")
+        with serve(
+            ["--stac-item", write("packed-item-bands.json", item_bands)]
+        ) as base:
+            assert sorted(a["asset"] for a in describe(base)["assets"]) == [
+                "green",
+                "red",
+            ]
+            status, _, png = fetch(base + path + urlencode(query))
+            assert status == 200 and png == legacy_green, status
+        shared = copy.deepcopy(unified)
+        shared["assets"]["red"]["bands"] = [
+            {"name": "B05", "eo:common_name": "rededge"},
+            {
+                "name": "B06",
+                "eo:common_name": "rededge",
+                "raster:scale": 0.1,
+                "raster:offset": -2,
+            },
+        ]
+        with serve(["--stac-item", write("packed-shared.json", shared)]) as base:
+            assert sorted(a["asset"] for a in describe(base)["assets"]) == [
+                "red.B05",
+                "red.B06",
+            ]
+            status, _, png = fetch(
+                base + path.replace("/green/", "/red.B06/") + urlencode(query)
+            )
+            assert status == 200 and png == legacy_green, status
+            shared_name = path.replace("/green/", "/rededge/")
+            assert fetch(base + shared_name + urlencode(query))[0] == 404
+            status, _, png = fetch(
+                base
+                + "/rgb"
+                + prefix
+                + "/13/4377/2932.png?"
+                + urlencode(
+                    {
+                        "r": "red.B05",
+                        "g": "red.B06",
+                        "b": "red.B05",
+                        "r_range": "[0,2000]",
+                        "g_range": "[-2,198]",
+                        "b_range": "[0,2000]",
+                    }
+                )
+            )
+            assert status == 200 and Image.open(io.BytesIO(png)).mode == "RGB", status
+
+    def single_band_keys():
+        value = item()
+        value["stac_version"] = "1.1.0"
+        value["stac_extensions"] = [
+            "https://stac-extensions.github.io/file/v2.1.0/schema.json",
+            "https://stac-extensions.github.io/eo/v2.0.0/schema.json",
+            "https://stac-extensions.github.io/projection/v1.1.0/schema.json",
+        ]
+        asset = value["assets"].pop("red")
+        del asset["raster:bands"]
+        value["assets"]["B04"] = {**asset, "eo:common_name": "red"}
+        with serve(["--stac-item", write("common-name.json", value)]) as base:
+            assert [a["asset"] for a in describe(base)["assets"]] == ["B04"]
+        asset["bands"] = [{"name": "B04", "eo:common_name": "red"}]
+        value["assets"] = {"B04": asset, "overview": {**asset, "roles": ["overview"]}}
+        with serve(["--stac-item", write("overview.json", value)]) as base:
+            assert sorted(a["asset"] for a in describe(base)["assets"]) == [
+                "B04",
+                "overview",
+            ]
+            for index in range(2):
+                assert len(preview(base, index)) > 100
 
     def collection_keys():
         values = [item("a"), item("b"), item("c")]
@@ -1493,6 +1565,7 @@ def main():
             invalid_configurations,
             common_rendering,
             multiband_requests,
+            single_band_keys,
             collection_keys,
             local_item,
             item_collection,
