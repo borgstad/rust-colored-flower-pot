@@ -290,6 +290,7 @@ def main():
                 TC_SQL_USER="private-user",
                 TC_RASTER_WORKERS="2",
                 RCFP_COMPAT_PROFILE="native",
+                GOOGLE_APPLICATION_CREDENTIALS="/private/key-secret.json",
             )
             result = command(
                 "-c",
@@ -303,7 +304,7 @@ def main():
                 environment=environment,
             )
             self.assertEqual(result.returncode, 0, result.stderr)
-            for secret in ("toml-secret", "private-user"):
+            for secret in ("toml-secret", "private-user", "key-secret"):
                 self.assertNotIn(secret, result.stdout + result.stderr)
             values = json.loads(result.stdout)["configuration"]
             self.assertEqual(values["COMPAT_PROFILE"]["origin"], "cli")
@@ -312,6 +313,10 @@ def main():
             )
             self.assertEqual(values["SQL_USER"]["origin"], "environment")
             self.assertEqual(values["SQL_PASSWORD"]["value"], "[redacted]")
+            self.assertEqual(
+                values["GOOGLE_APPLICATION_CREDENTIALS"],
+                {"value": "[redacted]", "origin": "environment"},
+            )
             self.assertEqual(
                 values["TC_RASTER_WORKERS"], {"value": 2, "origin": "environment"}
             )
