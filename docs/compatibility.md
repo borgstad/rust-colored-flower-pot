@@ -112,10 +112,10 @@ certificate and hostname verification by default. Configure a trusted CA or
 explicitly select plaintext only for a literal loopback address as described
 in the [connection settings](how-to/remote-data.md#connect-to-sql-metadata).
 
-Older catalog versions rejected by Terracotta 0.10.1 are also rejected here.
-Their historical migration remains an explicit operation. Merely selecting a
-profile never upgrades a catalog. Unsupported/new format markers are rejected
-before a write.
+Terracotta 0.10.1 rejects 0.8 and 0.9 catalogs. RCFP opens them read-only and
+rejects 0.7 catalogs. Historical migration remains an explicit operation. Merely
+selecting a profile never upgrades a catalog. Unsupported/new format markers are
+rejected before a write.
 
 ## Performance in compatibility mode
 

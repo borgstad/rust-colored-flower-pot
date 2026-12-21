@@ -17,6 +17,17 @@ interpretation and make the locations accessible in the target deployment.
 Writable stores support metadata publication and lazy fill. A remote snapshot
 must have its metadata completed before upload.
 
+Terracotta 0.8 and 0.9 catalogs share the 0.10 tables and open read-only without
+migration on SQLite, PostgreSQL, MySQL and S3 snapshots. Discovery, stored metadata
+and rendering work. Ingestion, deletes and lazy metadata fill fail with an error
+that names `rcfp migrate`, so every served dataset needs a stored metadata row.
+Terracotta 0.8 stores numeric metadata in single precision on PostgreSQL and MySQL.
+PostgreSQL values equal what Terracotta 0.8 returns. MySQL values keep the stored
+single-precision digits, while Terracotta 0.8 shows at most six significant digits.
+Migration widens these columns, so their printed digits change. 0.7 catalogs use
+different tables and are refused until migrated. A running RCFP keeps treating a
+catalog as read-only until it restarts, also after the catalog is migrated.
+
 Historical upgrades cover supported 0.7/0.8/0.9 steps to 0.10. The 0.7 MySQL chain
 is unsupported. SQLite and PostgreSQL migrations use transactions. MySQL DDL can
 commit partially. S3 snapshots cannot be upgraded in place. `migrate --dry-run`

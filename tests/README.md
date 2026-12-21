@@ -180,7 +180,8 @@ API can run without importing NumPy.
 `compatibility_contracts.py` has its own required case manifest and artifact hash.
 It verifies profile precedence and immutability, masked arrays and Futures,
 named exceptions, lazy metadata and connection contexts, the WSGI entry point, every
-CLI workflow, migration dry runs, and rejection of unsupported catalog formats.
+CLI workflow, migration dry runs, read-only 0.8 catalogs, and rejection of
+unsupported catalog formats.
 Reference replay compares decoded images, metadata, types, and discovery in
 both directions using catalogs created by each implementation. The existing
 HTTP differential and live provider suites also run with the compatibility

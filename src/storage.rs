@@ -94,6 +94,7 @@ pub struct SqliteStore {
     connection: Connection,
     path: PathBuf,
     lazy: bool,
+    older: Option<String>,
     key_definitions: Vec<KeyDefinition>,
     descriptors: RefCell<DescriptorCache>,
 }
@@ -193,10 +194,11 @@ impl SqliteStore {
                 })
                 .map_err(|error| format!("not a Terracotta database: {error}"))?
         };
-        if major_minor(&version) != major_minor(&crate::settings::protocol_version()) {
-            return Err(format!(
-                "Version conflict: database was created in v{version}, but this is compatible with v{TERRACOTTA_COMPATIBILITY_VERSION}"
-            ));
+        let older = older(&version)?;
+        if older.is_some() && (writable || lazy) {
+            // An older Terracotta may still own this catalog. Hold no write path to it.
+            drop(connection);
+            return Self::open_mode(path, false, false);
         }
 
         let key_definitions = {
@@ -221,6 +223,7 @@ impl SqliteStore {
         Ok(Self {
             path: path.to_owned(),
             lazy,
+            older,
             connection,
             key_definitions,
             descriptors: RefCell::new(DescriptorCache {
@@ -283,6 +286,9 @@ impl SqliteStore {
 
     /// Nested operations use savepoints, and the outer operation controls commit.
     pub fn transaction<T>(&self, operation: impl FnOnce(&Self) -> Result<T>) -> Result<T> {
+        if self.older.is_some() {
+            return Err(not_writable("Database is not writable", &self.older));
+        }
         if self.connection.is_autocommit() {
             let transaction = rusqlite::Transaction::new_unchecked(
                 &self.connection,
@@ -625,7 +631,10 @@ impl SqliteStore {
             return Ok(None);
         }
         if !self.lazy {
-            return Err("Lazy loading requires a writable database".into());
+            return Err(not_writable(
+                "Lazy loading requires a writable database",
+                &self.older,
+            ));
         }
         // BEGIN IMMEDIATE coordinates separate applications/processes as well as threads.
         // Re-read both metadata and dataset under the write lock before computing.
@@ -763,6 +772,27 @@ fn json_column(index: usize, text: String) -> rusqlite::Result<Value> {
 fn major_minor(version: &str) -> Vec<&str> {
     version.split('.').take(2).collect()
 }
+/// 0.8 and 0.9 share the 0.10 tables, so they are readable as they are.
+fn older(version: &str) -> Result<Option<String>> {
+    let found = major_minor(version);
+    if found == major_minor(&crate::settings::protocol_version()) {
+        Ok(None)
+    } else if matches!(found[..], ["0", "8" | "9"]) {
+        Ok(Some(version.into()))
+    } else {
+        Err(format!(
+            "Version conflict: database was created in v{version}, but this is compatible with v{TERRACOTTA_COMPATIBILITY_VERSION}"
+        ))
+    }
+}
+fn not_writable(reason: &str, older: &Option<String>) -> String {
+    match older {
+        Some(version) => format!(
+            "{reason}: v{version} catalogs are read-only until upgraded with `rcfp migrate`"
+        ),
+        None => reason.into(),
+    }
+}
 fn db_error(error: rusqlite::Error) -> String {
     format!("could not retrieve data: {error}")
 }
@@ -783,6 +813,74 @@ mod tests {
     fn checks_major_minor_versions() {
         assert_eq!(major_minor("0.10.9"), major_minor("0.10.1"));
         assert_ne!(major_minor("0.11.0"), major_minor("0.10.1"));
+    }
+
+    #[test]
+    fn older_catalogs_open_read_only() {
+        let path = std::env::temp_dir().join(format!("rcfp-older-{}.sqlite", std::process::id()));
+        let _ = std::fs::remove_file(&path);
+        let keys = vec!["first".to_string()];
+        let dataset = Dataset {
+            keys: keys.clone(),
+            path: "first.tif".into(),
+        };
+        let store = SqliteStore::create(
+            &path,
+            &[KeyDefinition {
+                key: "name".into(),
+                description: String::new(),
+            }],
+        )
+        .unwrap();
+        store.insert(&dataset, None).unwrap();
+        drop(store);
+        let mark = |version: &str| {
+            Connection::open(&path)
+                .unwrap()
+                .execute("UPDATE terracotta SET version=?", [version])
+                .unwrap();
+        };
+        let modes = || {
+            [
+                SqliteStore::open(&path),
+                SqliteStore::open_read_only(&path),
+                SqliteStore::open_writable(&path),
+            ]
+        };
+        for version in ["0.8.4", "0.9.1"] {
+            mark(version);
+            let before = std::fs::read(&path).unwrap();
+            let hint =
+                format!("v{version} catalogs are read-only until upgraded with `rcfp migrate`");
+            for store in modes() {
+                let store = store.unwrap();
+                assert_eq!(store.db_version().unwrap(), version);
+                assert_eq!(store.datasets().unwrap(), vec![dataset.clone()]);
+                assert_eq!(
+                    store.metadata(&keys).unwrap_err(),
+                    format!("Lazy loading requires a writable database: {hint}")
+                );
+                for error in [
+                    store.insert(&dataset, None).unwrap_err(),
+                    store.delete(&keys).unwrap_err(),
+                ] {
+                    assert_eq!(error, format!("Database is not writable: {hint}"));
+                }
+            }
+            assert_eq!(std::fs::read(&path).unwrap(), before);
+        }
+        for version in ["0.7.5", "0.11.0", "1.0.0"] {
+            mark(version);
+            for store in modes() {
+                assert_eq!(
+                    store.err().unwrap(),
+                    format!(
+                        "Version conflict: database was created in v{version}, but this is compatible with v{TERRACOTTA_COMPATIBILITY_VERSION}"
+                    )
+                );
+            }
+        }
+        std::fs::remove_file(path).unwrap();
     }
 
     #[test]

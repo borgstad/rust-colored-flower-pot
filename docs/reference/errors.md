@@ -4,7 +4,7 @@
 | ---------------------------------- | -------------------------------------------- | ---------------------------------------------------------------------- |
 | Invalid keys/arguments/query sizes | 400                                          | Correct the request. Inspect the endpoint specification.               |
 | Dataset missing                    | 404                                          | Verify catalog selection and key order.                                |
-| Write to a read-only store         | Forbidden/error for the applicable operation | Use a writable catalog copy or precompute metadata.                    |
+| Write to a read-only store         | Forbidden/error for the applicable operation | Use a writable copy, precompute metadata or migrate 0.8/0.9.           |
 | Raster queue saturated             | 503                                          | Bound arrival concurrency and tune queue/workers to measured capacity. |
 | Response wait deadline             | 504                                          | Native work may still run and drains normally.                         |
 | Missing metrics permission         | Metrics route hidden                         | Set EXPOSE_METRICS only for the intended monitoring deployment.        |
