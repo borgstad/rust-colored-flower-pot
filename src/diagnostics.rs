@@ -59,7 +59,7 @@ fn issue(
 }
 
 fn location(value: &str) -> String {
-    let prefix = ["/vsicurl/", "/vsis3/"]
+    let prefix = ["/vsicurl/", "/vsis3/", "/vsigs/"]
         .into_iter()
         .find(|p| value.starts_with(p));
     if let Some(prefix) = prefix {
@@ -163,6 +163,7 @@ fn configuration(origins: &Map<String, Value>) -> Result<Map<String, Value>> {
         "AWS_WEB_IDENTITY_TOKEN_FILE",
         "AWS_ROLE_ARN",
         "AWS_ENDPOINT_URL_S3",
+        "GOOGLE_APPLICATION_CREDENTIALS",
         "GDAL_DATA",
         "PROJ_DATA",
         "TERRACOTTA_GDAL_LIBRARY",
@@ -1101,4 +1102,37 @@ pub fn demo_command(args: &[String]) -> Result<()> {
         path.display()
     );
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn remote_locations_omit_credentials_and_queries() {
+        for (value, expected) in [
+            (
+                "/vsicurl/https://user:secret@example.test/a.tif?token=secret#part",
+                "/vsicurl/https://example.test/a.tif",
+            ),
+            (
+                "/vsis3/bucket/a.tif?X-Amz-Signature=secret",
+                "/vsis3/bucket/a.tif",
+            ),
+            (
+                "/vsigs/bucket/a.tif?X-Goog-Signature=secret#part",
+                "/vsigs/bucket/a.tif",
+            ),
+            (
+                "s3://bucket/a.tif?X-Amz-Signature=secret",
+                "s3://bucket/a.tif",
+            ),
+            (
+                "gs://bucket/a.tif?X-Goog-Signature=secret",
+                "gs://bucket/a.tif",
+            ),
+        ] {
+            assert_eq!(location(value), expected);
+        }
+    }
 }

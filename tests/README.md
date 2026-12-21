@@ -227,7 +227,12 @@ check that the original connection still works.
 `remote_contracts.py` compares local TIFF metadata and image pixels with the
 same fixture served by a loopback HTTP server that records byte-range requests.
 It runs against each installed platform wheel and fails when GDAL silently
-reads the whole object instead of requesting ranges.
+reads the whole object instead of requesting ranges. The same server also acts
+as the Google Cloud Storage endpoint for a `gs://bucket/red.tif` location. Child
+processes set `CPL_GS_ENDPOINT` through `TC_GDAL_OPTIONS`, once unsigned and once
+with placeholder HMAC keys. Pixels must match the local preview, every object
+read must be ranged and only the HMAC run may send a `GOOG1` signature. Real
+Google Cloud Storage and its credential paths are not exercised.
 
 `browser_contracts.py` launches the bundled viewer and all three independent SDK
 maps against a real native HTTP server in both profiles. It verifies discovery,

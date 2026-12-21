@@ -36,6 +36,7 @@ for exclusions, verification, and rollback.
 | Lambda                                            | Custom AL2023 runtime bundle, matching architecture, API Gateway v1/v2 adapters. Event/local runtime-image checks are separate from an actual AWS deployment |
 | SQL providers                                     | Provider contract tests and verified TLS configuration. Qualify the actual engine/certificates used by your deployment                                       |
 | S3, role/SSO/custom endpoint, X-Ray               | Require real-service/credential-path qualification in the intended account. Local emulators do not establish that support                                    |
+| Google Cloud Storage rasters                      | Require real-service/credential-path qualification in the intended project. The loopback range check does not establish that support                         |
 | Browser                                           | Raster/client checks are separate from external basemap/token integration                                                                                    |
 
 Select artifacts using their release validation results. Do not infer a passing

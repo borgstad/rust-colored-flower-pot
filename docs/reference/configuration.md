@@ -38,8 +38,11 @@ defines validators, revision-pinned URLs, access scopes and source freshness.
 
 `SQL_USER`/`SQL_PASSWORD` supersede the deprecated MySQL/PostgreSQL-specific
 aliases, which warn. Standard AWS metadata credentials and raster-specific
-`RASTER_AWS_*` settings have different consumers. The remote snapshot directory
-is under the platform's temporary directory.
+`RASTER_AWS_*` settings have different consumers. Google Cloud Storage raster
+credentials have no RCFP setting. GDAL reads its own options, such as
+`GOOGLE_APPLICATION_CREDENTIALS`, from the environment or `TC_GDAL_OPTIONS`. See
+[remote rasters](../how-to/remote-data.md#remote-raster-registration). The remote
+snapshot directory is under the platform's temporary directory.
 
 ## Native environment controls
 

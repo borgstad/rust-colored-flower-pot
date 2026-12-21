@@ -85,13 +85,16 @@ a matching `Content-Range` demonstrates range capability. `Accept-Ranges` alone
 does not. A 200 response warns that the origin did not demonstrate range support.
 401/403 yields a credential/access error, without echoing response bodies or
 signed query strings. Redirects and other unsuccessful statuses fail the probe.
-No remote raster is opened with GDAL or rendered by this command. S3 URLs require
-an HTTP(S) asset URL for this range check. Instance-role/private-object access
-must be exercised inside the actual deployment.
+No remote raster is opened with GDAL or rendered by this command. S3 and `gs://`
+locations require an HTTP(S) asset URL for this range check.
+Instance-role/private-object access must be exercised inside the actual
+deployment.
 
 Check the raster credential consumer when access fails. Metadata SQLite S3
 snapshots use the AWS credential chain, while raster GDAL configuration uses
-its own settings. Signed asset URLs may expire. Refresh them through the provider.
+its own settings. Google Cloud Storage rasters take credentials only from GDAL
+options. A set `GOOGLE_APPLICATION_CREDENTIALS` is reported as redacted.
+Signed asset URLs may expire. Refresh them through the provider.
 Avoid putting credentials into shared configuration or command transcripts.
 
 ## Output and failure contract

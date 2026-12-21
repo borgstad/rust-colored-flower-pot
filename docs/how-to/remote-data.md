@@ -21,6 +21,28 @@ Do not embed secrets in public examples or catalog URLs. Custom metadata S3
 endpoints use `AWS_ENDPOINT_URL_S3`. The raster endpoint uses
 `TC_RASTER_AWS_S3_ENDPOINT`.
 
+Google Cloud Storage rasters use `gs://bucket/key` locations. GDAL reads them
+with byte ranges through its `/vsigs/` handler. RCFP has no Google Cloud Storage
+settings and handles no credentials for these locations. GDAL reads its options
+from the process environment or from the `TC_GDAL_OPTIONS` JSON map. Prefer the
+process environment, because any `TC_GDAL_OPTIONS` value sends every raster in
+the process through GDAL instead of the native TIFF reader. The bundled
+GDAL accepts these credential sources:
+
+- `GOOGLE_APPLICATION_CREDENTIALS` naming a service account or authorized user
+  JSON key file.
+- HMAC keys in `GS_ACCESS_KEY_ID` and `GS_SECRET_ACCESS_KEY`.
+- `GS_NO_SIGN_REQUEST=YES` for objects with public read access.
+- The default service account of a Compute Engine instance when no other source
+  is configured. Set `CPL_MACHINE_IS_GCE=YES` when GDAL cannot detect the
+  instance, for example inside a container.
+
+The [GDAL `/vsigs/` documentation](https://gdal.org/en/stable/user/virtual_file_systems.html#vsigs-google-cloud-storage-files)
+lists the full lookup order and further options, such as `GS_USER_PROJECT` for
+requester pays buckets. Google Cloud Storage locations always read through GDAL,
+not the native TIFF range reader. `gs://` support covers raster paths
+registered in a catalog. STAC discovery still rejects `gs://` asset hrefs.
+
 ## Publish a read-only S3 snapshot
 
 Compute all metadata in a writable catalog first and upload an engine-consistent
