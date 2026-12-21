@@ -118,13 +118,13 @@ else the asset key of a single-band asset. When bands of one Item share that
 value, each uses its identifier instead: the asset key for a single-band asset,
 `asset.name` for a packed TIFF. A packed band without a name uses its common
 name there. Direct serving also resolves every identifier that is not a listed
-key, so `visual.red` stays valid when another asset declares a `red` band.
+key and belongs to one band, so `visual.red` stays valid when another asset declares a `red` band.
 `/datasets` and ingestion use listed keys only. A listed name moves to its
 identifier when another band of the Item gains the same name, so clients that
-need stable URLs use identifiers. Bands of one packed asset whose common names
-are shared need distinct identifiers. Earlier releases still start on a
-database ingested from Items with shared names, but requests for that source
-return a JSON 400 `duplicate STAC logical dataset keys` error.
+need stable URLs use identifiers. Bands of one packed asset that fall back to
+identifiers need distinct ones. Earlier releases still start on a
+database ingested from Items with shared names, but dataset requests for that
+source return a JSON 400 `duplicate STAC logical dataset keys` error.
 The regular tile requests use these logical names without physical band
 parameters. STAC calibration supplies scaled values. Local raster registrations
 can declare the same semantics with `values="scaled"`.
