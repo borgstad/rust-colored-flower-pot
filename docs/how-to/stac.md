@@ -113,9 +113,17 @@ store.define(["lagoon", "ndvi"], "(nir-red)/(nir+red)",
 
 Key mappings refer to `collection`, `datetime`, `item` or `asset`. Duplicate
 mapped dataset keys fail. Keep enough observation keys to distinguish the
-selected Items. Packed TIFFs need unique logical band names in `bands` or `eo:bands`.
-Common names take precedence over names. An unnamed single band uses its asset
-name. The regular tile requests use these logical names without physical band
+selected Items. The `asset` key names one band: its common name, else its name,
+else the asset key of a single-band asset. When bands of one Item share that
+value, each uses its identifier instead: the asset key for a single-band asset,
+`asset.name` for a packed TIFF. A packed band without a name uses its common
+name there. Direct serving also resolves every identifier that is not a listed
+key, so `visual.red` stays valid when another asset declares a `red` band.
+`/datasets` and ingestion use listed keys only. A listed name moves to its
+identifier when another band of the Item gains the same name, so clients that
+need stable URLs use identifiers. Bands of one packed asset need distinct names.
+Earlier releases cannot reopen databases ingested from Items with shared names.
+The regular tile requests use these logical names without physical band
 parameters. STAC calibration supplies scaled values. Local raster registrations
 can declare the same semantics with `values="scaled"`.
 
@@ -282,6 +290,12 @@ For an Item with red, green and blue assets, the RGB template is:
 
 ```text
 /rgb/{collection}/{datetime}/{item}/{z}/{x}/{y}.png?r=red&g=green&b=blue
+```
+
+For a packed `visual` TIFF with red, green and blue bands, use its identifiers:
+
+```text
+/rgb/{collection}/{datetime}/{item}/{z}/{x}/{y}.png?r=visual.red&g=visual.green&b=visual.blue
 ```
 
 By default, discovery includes assets declaring TIFF media types. When media

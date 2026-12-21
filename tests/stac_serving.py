@@ -1314,6 +1314,47 @@ def main():
                 bounds_for_tile(4377, 2932, 13),
                 "packed-unified-band",
             )
+            alias = path.replace("/green/", "/red.green/")
+            status, _, png = fetch(base + alias + urlencode(query))
+            assert status == 200 and png == legacy_green, status
+        shared = copy.deepcopy(unified)
+        shared["assets"]["red"]["bands"] = [
+            {"name": "B05", "eo:common_name": "rededge"},
+            {
+                "name": "B06",
+                "eo:common_name": "rededge",
+                "raster:scale": 0.1,
+                "raster:offset": -2,
+            },
+        ]
+        with serve(["--stac-item", write("packed-shared.json", shared)]) as base:
+            assert sorted(a["asset"] for a in describe(base)["assets"]) == [
+                "red.B05",
+                "red.B06",
+            ]
+            status, _, png = fetch(
+                base + path.replace("/green/", "/red.B06/") + urlencode(query)
+            )
+            assert status == 200 and png == legacy_green, status
+            shared_name = path.replace("/green/", "/rededge/")
+            assert fetch(base + shared_name + urlencode(query))[0] == 404
+            status, _, png = fetch(
+                base
+                + "/rgb"
+                + prefix
+                + "/13/4377/2932.png?"
+                + urlencode(
+                    {
+                        "r": "red.B05",
+                        "g": "red.B06",
+                        "b": "red.B05",
+                        "r_range": "[0,2000]",
+                        "g_range": "[-2,198]",
+                        "b_range": "[0,2000]",
+                    }
+                )
+            )
+            assert status == 200 and Image.open(io.BytesIO(png)).mode == "RGB", status
 
     def collection_keys():
         values = [item("a"), item("b"), item("c")]

@@ -1108,4 +1108,168 @@ mod tests {
             assert_eq!(error(declared), message);
         }
     }
+    fn dataset_keys(item: &Value) -> Result<[Vec<String>; 2]> {
+        let options = Options {
+            discover_assets: true,
+            ..Default::default()
+        };
+        let selection = Selection::from_items(std::slice::from_ref(item), options)?;
+        let crate::catalog::Catalog::Stac {
+            entries, aliases, ..
+        } = crate::catalog::Catalog::stac(serve::Service::new(selection, None))?
+        else {
+            unreachable!()
+        };
+        Ok([entries, aliases].map(|keys| keys.into_keys().map(|mut k| k.pop().unwrap()).collect()))
+    }
+    // Layouts mirror real provider Items as [name, common name] pairs. Null declares no bands.
+    fn layout(assets: Value) -> Result<[Vec<String>; 2]> {
+        let mut value = unified(json!({}));
+        let template = value["assets"]["red"].take();
+        value["assets"] = assets
+            .as_object()
+            .unwrap()
+            .iter()
+            .map(|(key, bands)| {
+                let mut asset = template.clone();
+                if let Some(bands) = bands.as_array() {
+                    asset["bands"] = bands
+                        .iter()
+                        .map(|b| json!({"name":b[0],"eo:common_name":b[1]}))
+                        .collect();
+                }
+                (key.clone(), asset)
+            })
+            .collect();
+        dataset_keys(&value)
+    }
+    fn assert_keys(assets: Value, listed: &[&str], aliases: &[&str]) {
+        for (actual, expected) in layout(assets).unwrap().iter().zip([listed, aliases]) {
+            let mut expected = expected.to_vec();
+            expected.sort_unstable();
+            assert_eq!(actual, &expected);
+        }
+    }
+    #[test]
+    fn shared_logical_names_fall_back_to_identifiers() {
+        let sentinel = json!({"cog":[["B01","coastal"],["B02","blue"],["B03","green"],["B04","red"],["B05","rededge"],["B06","rededge"],["B07","rededge"],["B08","nir"],["B09","nir09"],["B11","swir16"],["B12","swir22"],["B8A","nir08"]],"visual":null,"view_ready":null});
+        assert_keys(
+            sentinel,
+            &[
+                "coastal",
+                "blue",
+                "green",
+                "red",
+                "cog.B05",
+                "cog.B06",
+                "cog.B07",
+                "nir",
+                "nir09",
+                "swir16",
+                "swir22",
+                "nir08",
+                "visual",
+                "view_ready",
+            ],
+            &[
+                "cog.B01", "cog.B02", "cog.B03", "cog.B04", "cog.B08", "cog.B09", "cog.B11",
+                "cog.B12", "cog.B8A",
+            ],
+        );
+        let legion = json!({"cog":[["coastal","coastal"],["blue","blue"],["green","green"],["yellow","yellow"],["red","red"],["rededge1","rededge"],["rededge2","rededge"],["nir","nir"]],"visual":null});
+        assert_keys(
+            legion,
+            &[
+                "coastal",
+                "blue",
+                "green",
+                "yellow",
+                "red",
+                "cog.rededge1",
+                "cog.rededge2",
+                "nir",
+                "visual",
+            ],
+            &[
+                "cog.coastal",
+                "cog.blue",
+                "cog.green",
+                "cog.yellow",
+                "cog.red",
+                "cog.nir",
+            ],
+        );
+        let mut rgb = json!({"cog":[["red","red"],["green","green"],["blue","blue"],["nir","nir"]],"visual":null});
+        assert_keys(
+            rgb.clone(),
+            &["red", "green", "blue", "nir", "visual"],
+            &["cog.red", "cog.green", "cog.blue", "cog.nir"],
+        );
+        rgb["visual"] = json!([["red", "red"], ["green", "green"], ["blue", "blue"]]);
+        assert_keys(
+            rgb,
+            &[
+                "cog.red",
+                "cog.green",
+                "cog.blue",
+                "nir",
+                "visual.red",
+                "visual.green",
+                "visual.blue",
+            ],
+            &["cog.nir"],
+        );
+        let separate = json!({"red":[["red","red"]],"rededge1":[["rededge1","rededge"]],"rededge2":[["rededge2","rededge"]],"rededge3":[["rededge3","rededge"]],"visual":[["red","red"],["green","green"],["blue","blue"]]});
+        assert_keys(
+            separate,
+            &[
+                "red",
+                "rededge1",
+                "rededge2",
+                "rededge3",
+                "visual.red",
+                "green",
+                "blue",
+            ],
+            &["visual.green", "visual.blue"],
+        );
+        let mut amplitude = json!({"cog":[["amplitude",null]],"visual":null});
+        assert_keys(amplitude.clone(), &["amplitude", "visual"], &["cog"]);
+        amplitude["visual"] = json!([["amplitude", null]]);
+        assert_keys(amplitude, &["cog", "visual"], &[]);
+        assert_keys(
+            json!({"coastal":[["coastal","coastal"]]}),
+            &["coastal"],
+            &[],
+        );
+        for (bands, message) in [
+            (
+                json!([["B05", "rededge"], ["B05", "rededge"]]),
+                "duplicate STAC logical dataset keys; supply distinct band names",
+            ),
+            (
+                json!([[null, null], ["B02", "blue"]]),
+                "multiband STAC assets require unique logical band names",
+            ),
+        ] {
+            assert_eq!(layout(json!({ "cog": bands })).err().unwrap(), message);
+        }
+    }
+    #[test]
+    fn bundled_examples_keep_their_keys() {
+        for (file, listed) in [
+            ("lagoon-stac.json", &["red"][..]),
+            ("lagoon-green-stac.json", &["green"]),
+            (
+                "lagoon-multispectral-stac.json",
+                &["blue", "green", "nir", "red"],
+            ),
+        ] {
+            let path = format!("{}/docs/examples/data/{file}", env!("CARGO_MANIFEST_DIR"));
+            let item = serde_json::from_str(&std::fs::read_to_string(path).unwrap()).unwrap();
+            let [keys, aliases] = dataset_keys(&item).unwrap();
+            assert_eq!(keys, listed, "{file}");
+            assert!(aliases.is_empty(), "{file}");
+        }
+    }
 }
