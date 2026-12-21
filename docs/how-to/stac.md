@@ -113,9 +113,25 @@ store.define(["lagoon", "ndvi"], "(nir-red)/(nir+red)",
 
 Key mappings refer to `collection`, `datetime`, `item` or `asset`. Duplicate
 mapped dataset keys fail. Keep enough observation keys to distinguish the
-selected Items. Packed TIFFs need unique logical band names in `eo:bands`.
-Common names take precedence over names. An unnamed single band uses its asset
-name. The regular tile requests use these logical names without physical band
+selected Items. The `asset` key names one band. A band that `eo:bands` names
+uses its common name, else its name, also beside STAC 1.1 `bands`. Without STAC
+1.1 `bands`, every band of a packed TIFF needs one of them. A single-band asset
+without `eo:bands` names keeps its asset key, whatever STAC 1.1 `bands` or
+`eo:common_name` it declares. When these bands of one Item would share a key,
+each of them uses its identifier instead. That is the asset key for a
+single-band asset and `asset.name` for a band of a packed TIFF, with the common
+name in place of a missing band name. Bands of one packed TIFF that `eo:bands`
+leaves indistinguishable fail.
+
+A band of a packed TIFF that only STAC 1.1 `bands` describes is keyed after all
+of these, so it never takes or renames one of their keys. It uses its common
+name, else its name, unless another band of the Item has that name or key. It
+then uses `asset.name` as above, with the band position when both names are
+missing. If that key is taken too, the first free suffix of `.2`, `.3` and so on
+is appended, in asset key and band order. Such a band never stops an Item from
+loading.
+
+The regular tile requests use these logical names without physical band
 parameters. STAC calibration supplies scaled values. Local raster registrations
 can declare the same semantics with `values="scaled"`.
 
@@ -288,6 +304,7 @@ For an Item with red, green and blue assets, the RGB template is:
 
 By default, discovery includes assets declaring TIFF media types. When media
 type is absent, `.tif`/`.tiff` hrefs or `raster:bands` identify raster candidates.
+A `bands` array alone does not mark a raster candidate.
 Non-TIFF media types such as PNG thumbnails are skipped. An Item may expose at
 most 16 raster assets. Optional `"assets": ["red", "green"]` in source options restricts the catalog
 to named assets. Absent names are skipped. It does not select a rendering.
@@ -314,20 +331,30 @@ use the common methods, CORS policies, validation and cache behavior.
 | `bbox`, `geometry`                                                | Two-dimensional WGS84 bbox and Polygon/MultiPolygon discovery footprint, retained in public metadata. Dateline-crossing bboxes are accepted.                    |
 | Asset key, `href`                                                 | Private native source location. Requested keys absent from an Item are skipped. Default TIFF discovery or an optional asset allowlist.                          |
 | `file:checksum` or explicit `revisions`                           | Verified SHA-256 content revision.                                                                                                                              |
-| `raster:bands`                                                    | Array position becomes one-based band. `scale` defaults to 1 and `offset` to 0, applied after alignment in f64. Nonfinite results are invalid.                  |
+| `raster:bands` without 1.1.0 `bands`                              | Array position becomes one-based band. `scale` defaults to 1 and `offset` to 0, applied after alignment in f64. Nonfinite results are invalid.                  |
 | `raster:bands[].nodata`                                           | Numeric or `nan`/`inf`/`-inf` declaration. If present it must match embedded GDAL nodata before interpolation. Embedded masks/alpha/nodata govern coverage.     |
-| `eo:bands`                                                        | Band `name` and `common_name` aliases in metadata. Select rendering bands by index. If both EO/raster arrays exist their lengths must match.                    |
+| `eo:bands` without 1.1.0 `bands`                                  | Band `name` and `common_name` aliases in metadata. Select rendering bands by index. If both EO/raster arrays exist their lengths must match.                    |
+| `bands` on 1.1.0 Item assets                                      | Replaces `raster:bands`/`eo:bands` on that asset. A band keeps its `eo:bands` names. Position becomes one-based band. Packed `name` is a metadata alias.        |
+| `bands` in 1.1.0 Item properties                                  | Same rules, applied whole to each asset without `bands`, `raster:bands` or `eo:bands`. Not a union of the assets' bands. Ignored on 1.0.0 Items.                |
+| Band `eo:common_name`, `raster:scale`, `raster:offset`, `nodata`  | Same rules as `common_name`, `scale`, `offset` and `nodata` above. An absent or null member uses the asset value. `name` is never inherited.                    |
+| Asset `eo:common_name`, `raster:scale`, `raster:offset`, `nodata` | On 1.1.0 Items, defaults for `bands` entries, else band 1. They never set a single-band asset's key. Ignored when only `raster:bands` or `eo:bands` exist.      |
 | Projection `proj:code`, `proj:epsg`, `proj:wkt2`, `proj:projjson` | Discovery CRS descriptor, asset values taking precedence over Item values. Actual raster georeferencing remains authoritative. Declarations do not override it. |
 | Search `bbox`, `datetime`, `collections`, `ids`, `limit`          | Sent to the provider's search/index. `datetime` accepts an RFC3339 instant or interval with one open `..` endpoint.                                             |
 | Search response `links[rel=next]`                                 | GET or POST pagination, including POST `body` and `merge`. Relative asset links use each Item's self URL, otherwise the page URL.                               |
 
 No full STAC schema validation is performed. Other descriptive fields/extensions
 are ignored. Query/filter/sort extensions, 3D bboxes, null footprints, collection
-asset inheritance, cloud-native S3 reads, and core STAC 1.1 unified `bands` are
-outside the documented field contract. An `s3:` asset reference can be consumed
-with a signer that resolves it to a private HTTPS URL. Supply `raster:bands` or
-`eo:bands` for multiband assets. An asset without either declares band 1 only.
-STAC footprints describe discovery, not a pixel clipping mask.
+asset inheritance and cloud-native S3 reads are outside the documented field
+contract. Assets do not inherit `nodata`, `raster:scale`, `raster:offset` or
+`eo:common_name` from Item properties. Other Band Object members, such
+as `statistics`, `data_type`, `unit` and `raster:nodata`, are ignored. Unprefixed
+`scale`, `offset` and `common_name` inside `bands` are not read. Metadata of a
+single-band asset omits its `eo:common_name` and the names in a one-entry
+`bands`. An `s3:` asset reference can be consumed with a signer that resolves it
+to a private HTTPS URL. Supply `bands`, `raster:bands` or `eo:bands` for
+multiband assets. An asset without any of them, and without Item `bands` on a
+1.1.0 Item, declares band 1 only. STAC footprints describe discovery, not a
+pixel clipping mask.
 
 ## Python applications
 
@@ -358,7 +385,10 @@ python docs/examples/stac_map.py --out build/stac-map
 
 [STAC Catalog links](https://github.com/radiantearth/stac-spec/blob/v1.0.0/catalog-spec/catalog-spec.md),
 [STAC Item fields](https://github.com/radiantearth/stac-spec/blob/v1.0.0/item-spec/item-spec.md),
+[STAC v1.1.0 band metadata](https://github.com/radiantearth/stac-spec/blob/v1.1.0/commons/common-metadata.md#bands),
 [STAC API Item Search](https://github.com/radiantearth/stac-api-spec/blob/v1.0.0/item-search/README.md),
 [Raster extension](https://github.com/stac-extensions/raster/tree/v1.1.0),
+[Raster extension v2.0.0](https://github.com/stac-extensions/raster/tree/v2.0.0),
+[EO extension v2.0.0](https://github.com/stac-extensions/eo/tree/v2.0.0)
 and [Projection extension](https://github.com/stac-extensions/projection/tree/v1.1.0)
 define the source field conventions.

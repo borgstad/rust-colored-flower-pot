@@ -38,6 +38,18 @@ fn canonical(value: &Value) -> Value {
 pub(crate) fn identity(value: &Value) -> String {
     digest(canonical(value).to_string().as_bytes())
 }
+// Added bands are keyed apart from the same names in `eo:bands`, so they mark the identity.
+fn assets_identity(assets: &[Asset]) -> String {
+    let added: Vec<_> = assets
+        .iter()
+        .flat_map(|a| a.bands.iter().map(|b| b.added))
+        .collect();
+    if added.contains(&true) {
+        identity(&json!([assets, added]))
+    } else {
+        identity(&json!(assets))
+    }
+}
 fn text<'a>(value: &'a Value, key: &str) -> Result<&'a str> {
     value[key]
         .as_str()
@@ -189,6 +201,9 @@ pub struct Band {
     pub scale: f64,
     pub offset: f64,
     pub nodata: serde_json::Value,
+    // Named only by STAC 1.1 `bands`, so keyed after bands named by `eo:bands` or an asset key.
+    #[serde(skip)]
+    pub(crate) added: bool,
 }
 
 #[derive(Default, Serialize)]
@@ -322,53 +337,7 @@ impl Selection {
                         http_url(&href)?;
                     }
                 }
-                let raster_bands = a["raster:bands"].as_array();
-                let eo_bands = a["eo:bands"].as_array();
-                let count = raster_bands
-                    .map(Vec::len)
-                    .or_else(|| eo_bands.map(Vec::len))
-                    .unwrap_or(1);
-                if count == 0
-                    || count > 256
-                    || raster_bands
-                        .zip(eo_bands)
-                        .is_some_and(|(r, e)| r.len() != e.len())
-                {
-                    return Err("invalid STAC band descriptors".into());
-                }
-                let mut bands = Vec::new();
-                for n in 0..count {
-                    let r = raster_bands.and_then(|b| b.get(n)).unwrap_or(&Value::Null);
-                    let e = eo_bands.and_then(|b| b.get(n)).unwrap_or(&Value::Null);
-                    let scale = r
-                        .get("scale")
-                        .map(|v| v.as_f64().ok_or("invalid STAC scale"))
-                        .transpose()?
-                        .unwrap_or(1.);
-                    let offset = r
-                        .get("offset")
-                        .map(|v| v.as_f64().ok_or("invalid STAC offset"))
-                        .transpose()?
-                        .unwrap_or(0.);
-                    let nodata = r["nodata"].clone();
-                    if !(nodata.is_null()
-                        || nodata.is_number()
-                        || matches!(nodata.as_str(), Some("nan" | "inf" | "-inf")))
-                    {
-                        return Err("invalid STAC nodata".into());
-                    }
-                    if !scale.is_finite() || !offset.is_finite() {
-                        return Err("invalid STAC scale or offset".into());
-                    }
-                    bands.push(Band {
-                        band: n + 1,
-                        name: e["name"].as_str().map(Into::into),
-                        common_name: e["common_name"].as_str().map(Into::into),
-                        scale,
-                        offset,
-                        nodata,
-                    });
-                }
+                let bands = asset_bands(item["stac_version"] == "1.1.0", a, &properties["bands"])?;
                 let crs = [a, properties]
                     .into_iter()
                     .find_map(|source| {
@@ -392,7 +361,7 @@ impl Selection {
                     href,
                 });
             }
-            let item_identity = identity(&json!(item_assets));
+            let item_identity = assets_identity(&item_assets);
             if let Some(previous) = seen.insert(
                 (collection.to_owned(), id.to_owned()),
                 item_identity.clone(),
@@ -422,7 +391,7 @@ impl Selection {
                 a.asset.clone(),
             )
         });
-        let id = identity(&json!(assets));
+        let id = assets_identity(&assets);
         Ok(Self {
             id,
             search_id: None,
@@ -749,6 +718,122 @@ impl Selection {
     }
 }
 
+/// On 1.1.0 Items, `bands` supersedes the legacy arrays and inherits asset-level fields.
+fn asset_bands(stac_1_1: bool, asset: &Value, item_bands: &Value) -> Result<Vec<Band>> {
+    let legacy = !asset["raster:bands"].is_null() || !asset["eo:bands"].is_null();
+    let fields: Vec<_> = if stac_1_1 && (!asset["bands"].is_null() || !legacy) {
+        // Item bands describe every asset that declares none of its own.
+        let declared = if asset["bands"].is_null() {
+            item_bands
+        } else {
+            &asset["bands"]
+        };
+        let entries = match declared {
+            // Asset-level fields alone describe a single band.
+            Value::Null => std::slice::from_ref(&Value::Null),
+            Value::Array(b) if (1..=256).contains(&b.len()) && b.iter().all(Value::is_object) => b,
+            _ => return Err("invalid STAC band descriptors".into()),
+        };
+        // A band keeps the key its `eo:bands` names or a single band's asset key already gave it.
+        let packed = entries.len() > 1;
+        entries
+            .iter()
+            .enumerate()
+            .map(|(n, b)| {
+                let kept = &asset["eo:bands"][n];
+                let added = packed
+                    && kept["common_name"]
+                        .as_str()
+                        .or(kept["name"].as_str())
+                        .is_none_or(str::is_empty);
+                let inherited = |key: &str| {
+                    [b, asset]
+                        .into_iter()
+                        .find_map(|s| s.get(key).filter(|v| !v.is_null()))
+                };
+                let (name, common_name) = if added {
+                    let common_name = [b, asset]
+                        .into_iter()
+                        .find_map(|s| s["eo:common_name"].as_str());
+                    (b["name"].as_str(), common_name)
+                } else {
+                    (kept["name"].as_str(), kept["common_name"].as_str())
+                };
+                (
+                    name,
+                    common_name,
+                    inherited("raster:scale"),
+                    inherited("raster:offset"),
+                    inherited("nodata"),
+                    added,
+                )
+            })
+            .collect()
+    } else {
+        let raster_bands = asset["raster:bands"].as_array();
+        let eo_bands = asset["eo:bands"].as_array();
+        let count = raster_bands
+            .map(Vec::len)
+            .or_else(|| eo_bands.map(Vec::len))
+            .unwrap_or(1);
+        if count == 0
+            || count > 256
+            || raster_bands
+                .zip(eo_bands)
+                .is_some_and(|(r, e)| r.len() != e.len())
+        {
+            return Err("invalid STAC band descriptors".into());
+        }
+        (0..count)
+            .map(|n| {
+                let r = raster_bands.and_then(|b| b.get(n)).unwrap_or(&Value::Null);
+                let e = eo_bands.and_then(|b| b.get(n)).unwrap_or(&Value::Null);
+                (
+                    e["name"].as_str(),
+                    e["common_name"].as_str(),
+                    r.get("scale"),
+                    r.get("offset"),
+                    r.get("nodata"),
+                    false,
+                )
+            })
+            .collect()
+    };
+    fields
+        .into_iter()
+        .enumerate()
+        .map(|(n, (name, common_name, scale, offset, nodata, added))| {
+            let scale = scale
+                .map(|v| v.as_f64().ok_or("invalid STAC scale"))
+                .transpose()?
+                .unwrap_or(1.);
+            let offset = offset
+                .map(|v| v.as_f64().ok_or("invalid STAC offset"))
+                .transpose()?
+                .unwrap_or(0.);
+            let nodata = nodata.cloned().unwrap_or_default();
+            if !(nodata.is_null()
+                || nodata.is_number()
+                || matches!(nodata.as_str(), Some("nan" | "inf" | "-inf")))
+            {
+                return Err("invalid STAC nodata".into());
+            }
+            if !scale.is_finite() || !offset.is_finite() {
+                return Err("invalid STAC scale or offset".into());
+            }
+            Ok(Band {
+                band: n + 1,
+                name: name.map(Into::into),
+                common_name: common_name.map(Into::into),
+                scale,
+                offset,
+                nodata,
+                added,
+            })
+        })
+        .collect()
+}
+
 fn raster_asset(asset: &Value) -> bool {
     if let Some(kind) = asset["type"].as_str() {
         return kind
@@ -917,5 +1002,475 @@ mod tests {
             assert!(http_url(url).is_err());
         }
         assert!(http_url("http://127.0.0.1:8000/search").is_ok());
+    }
+    // Synthetic metadata only: band declarations are parsed without reading raster bytes.
+    fn unified(fields: Value) -> Value {
+        let mut value = item("a", "2021-01-01T00:00:00Z");
+        value["stac_version"] = json!("1.1.0");
+        let asset = value["assets"]["red"].as_object_mut().unwrap();
+        asset.retain(|key, _| ["href", "file:checksum"].contains(&key.as_str()));
+        asset.extend(fields.as_object().unwrap().clone());
+        value
+    }
+    fn bands(value: &Value) -> Result<Value> {
+        Selection::from_items(std::slice::from_ref(value), options())
+            .map(|s| json!(s.assets[0].bands))
+    }
+    fn multiband() -> Value {
+        unified(
+            json!({"raster:scale":0.5,"nodata":0,"bands":[{"name":"r","eo:common_name":"red"},{"name":"n","eo:common_name":"nir","raster:scale":2}]}),
+        )
+    }
+    fn band(common_name: Value, scale: f64, offset: f64, nodata: Value) -> Value {
+        json!({"band":1,"name":null,"common_name":common_name,"scale":scale,"offset":offset,"nodata":nodata})
+    }
+    #[test]
+    fn unified_bands_match_legacy_and_survive_snapshots() {
+        // A single unified band matches a legacy band without names, so both keep the asset key.
+        let mut unnamed = item("a", "2021-01-01T00:00:00Z");
+        unnamed["assets"]["red"]
+            .as_object_mut()
+            .unwrap()
+            .remove("eo:bands");
+        let legacy = Selection::from_items(&[unnamed], options()).unwrap();
+        let value = unified(
+            json!({"bands":[{"name":"B04","eo:common_name":"red","raster:scale":0.1,"raster:offset":-1,"nodata":0}]}),
+        );
+        let s = Selection::from_items(&[value], options()).unwrap();
+        assert_eq!(json!(s.assets[0].bands), json!(legacy.assets[0].bands));
+        assert_eq!(
+            json!(s.assets[0].bands),
+            json!([{"band":1,"name":null,"common_name":null,"scale":0.1,"offset":-1.0,"nodata":0}])
+        );
+        assert_eq!(s.id, legacy.id);
+        let mut packed = item("a", "2021-01-01T00:00:00Z");
+        packed["assets"]["red"]["raster:bands"] =
+            json!([{"scale":0.5,"nodata":0},{"scale":2,"nodata":0}]);
+        packed["assets"]["red"]["eo:bands"] =
+            json!([{"name":"r","common_name":"red"},{"name":"n","common_name":"nir"}]);
+        // The same names key differently as `eo:bands`, so the declarations are two selections.
+        let legacy = Selection::from_items(&[packed], options()).unwrap();
+        let added = Selection::from_items(&[multiband()], options()).unwrap();
+        assert_eq!(json!(legacy.assets), json!(added.assets));
+        assert_ne!(legacy.id, added.id);
+        for selection in [s, Selection::from_items(&[multiband()], options()).unwrap()] {
+            let service = serve::Service::new(selection, None);
+            let restored = serve::Service::from_snapshot(&service.snapshot()).unwrap();
+            assert_eq!(restored.selection.id, service.selection.id);
+            assert_eq!(
+                json!(restored.assets()[0].bands),
+                json!(service.assets()[0].bands)
+            );
+        }
+    }
+    #[test]
+    fn unified_bands_inherit_asset_fields() {
+        assert_eq!(
+            bands(&multiband()).unwrap(),
+            json!([
+                {"band":1,"name":"r","common_name":"red","scale":0.5,"offset":0.0,"nodata":0},
+                {"band":2,"name":"n","common_name":"nir","scale":2.0,"offset":0.0,"nodata":0},
+            ])
+        );
+        let single = unified(
+            json!({"name":"asset","eo:common_name":"red","raster:scale":0.1,"raster:offset":-1,"nodata":"nan"}),
+        );
+        let expected = json!([band(Value::Null, 0.1, -1., json!("nan"))]);
+        assert_eq!(bands(&single).unwrap(), expected);
+        let mut absent = single.clone();
+        absent["assets"]["red"]["bands"] = Value::Null;
+        assert_eq!(bands(&absent).unwrap(), expected);
+        let mut nulls = single.clone();
+        nulls["assets"]["red"]["bands"] = json!([{"name":7,"eo:common_name":7,"raster:scale":null,"raster:offset":null,"nodata":null}]);
+        assert_eq!(bands(&nulls).unwrap(), expected);
+        // A second band keeps names in play, so the unprefixed common_name is shown to be ignored.
+        let ignored = unified(
+            json!({"raster:nodata":5,"bands":[{"scale":5,"offset":3,"common_name":"red","raster:nodata":5,"statistics":{"minimum":0,"maximum":1},"data_type":"uint16","unit":"m","description":"d","eo:center_wavelength":0.66,"raster:spatial_resolution":10,"raster:bits_per_sample":12,"raster:sampling":"area","raster:histogram":{"count":1,"min":0,"max":1,"buckets":[1]}},{"name":"n"}]}),
+        );
+        assert_eq!(
+            bands(&ignored).unwrap(),
+            json!([
+                band(Value::Null, 1., 0., Value::Null),
+                {"band":2,"name":"n","common_name":null,"scale":1.0,"offset":0.0,"nodata":null},
+            ])
+        );
+    }
+    #[test]
+    fn unified_bands_follow_version_and_precedence() {
+        let legacy = bands(&item("a", "2021-01-01T00:00:00Z")).unwrap();
+        let precedence = unified(
+            json!({"bands":[{"eo:common_name":"red"}],"raster:bands":[{"scale":"x"},{}],"eo:bands":[{}]}),
+        );
+        assert_eq!(
+            bands(&precedence).unwrap(),
+            json!([band(Value::Null, 1., 0., Value::Null)])
+        );
+        let mut asset_fields = item("a", "2021-01-01T00:00:00Z");
+        for (key, value) in [
+            ("raster:scale", json!(5)),
+            ("raster:offset", json!(3)),
+            ("nodata", json!(7)),
+            ("eo:common_name", json!("nir")),
+        ] {
+            asset_fields["assets"]["red"][key] = value;
+        }
+        let mut version_1_0 = asset_fields.clone();
+        version_1_0["assets"]["red"]["bands"] = json!("ignored");
+        assert_eq!(bands(&version_1_0).unwrap(), legacy);
+        for key in ["raster:bands", "eo:bands"] {
+            version_1_0["assets"]["red"]
+                .as_object_mut()
+                .unwrap()
+                .remove(key);
+        }
+        assert_eq!(
+            bands(&version_1_0).unwrap(),
+            json!([band(Value::Null, 1., 0., Value::Null)])
+        );
+        let mut legacy_1_1 = asset_fields;
+        legacy_1_1["stac_version"] = json!("1.1.0");
+        assert_eq!(bands(&legacy_1_1).unwrap(), legacy);
+        legacy_1_1["assets"]["red"]["bands"] = Value::Null;
+        assert_eq!(bands(&legacy_1_1).unwrap(), legacy);
+    }
+    #[test]
+    fn rejects_invalid_unified_bands() {
+        let error = |fields: Value| bands(&unified(fields)).err().unwrap();
+        for value in [
+            json!([]),
+            json!({}),
+            json!("red"),
+            json!([1]),
+            json!([{}, []]),
+            json!(vec![json!({}); 257]),
+        ] {
+            assert_eq!(
+                error(json!({ "bands": value })),
+                "invalid STAC band descriptors"
+            );
+        }
+        assert!(bands(&unified(json!({ "bands": vec![json!({}); 256] }))).is_ok());
+        for (key, value, message) in [
+            ("raster:scale", json!("0.1"), "invalid STAC scale"),
+            ("raster:offset", json!([1]), "invalid STAC offset"),
+            ("nodata", json!("none"), "invalid STAC nodata"),
+            ("nodata", json!(true), "invalid STAC nodata"),
+        ] {
+            let mut declared = json!({});
+            declared[key] = value;
+            assert_eq!(error(json!({ "bands": [declared.clone()] })), message);
+            assert_eq!(error(declared.clone()), message);
+            declared["bands"] = json!([{}]);
+            assert_eq!(error(declared), message);
+        }
+    }
+    fn listed(service: serve::Service) -> Result<Vec<String>> {
+        let crate::catalog::Catalog::Stac { entries, .. } = crate::catalog::Catalog::stac(service)?
+        else {
+            unreachable!()
+        };
+        Ok(entries.into_keys().map(|mut k| k.pop().unwrap()).collect())
+    }
+    fn dataset_keys(items: &[Value]) -> Result<Vec<String>> {
+        let options = Options {
+            discover_assets: true,
+            ..Default::default()
+        };
+        let service = serve::Service::new(Selection::from_items(items, options)?, None);
+        let restored = serve::Service::from_snapshot(&service.snapshot())?;
+        let keys = listed(service)?;
+        // Stored sources rebuild their keys from the snapshot.
+        assert_eq!(listed(restored)?, keys);
+        Ok(keys)
+    }
+    // Each asset copies the template href and checksum, then adds its fields.
+    fn layout(version: &str, item_bands: Value, assets: Value) -> Value {
+        let mut value = unified(json!({}));
+        value["stac_version"] = json!(version);
+        if !item_bands.is_null() {
+            value["properties"]["bands"] = item_bands;
+        }
+        let template = value["assets"]["red"].take();
+        value["assets"] = assets
+            .as_object()
+            .unwrap()
+            .iter()
+            .map(|(key, fields)| {
+                let mut asset = template.clone();
+                asset
+                    .as_object_mut()
+                    .unwrap()
+                    .extend(fields.as_object().unwrap().clone());
+                (key.clone(), asset)
+            })
+            .collect();
+        value
+    }
+    fn keys(version: &str, item_bands: Value, assets: Value) -> Result<Vec<String>> {
+        dataset_keys(&[layout(version, item_bands, assets)])
+    }
+    // Each dataset key with the asset and band it serves, also after the snapshot round trip.
+    fn targets(item_bands: Value, assets: Value) -> Vec<String> {
+        let options = Options {
+            discover_assets: true,
+            ..Default::default()
+        };
+        let item = layout("1.1.0", item_bands, assets);
+        let service = serve::Service::new(Selection::from_items(&[item], options).unwrap(), None);
+        let restored = serve::Service::from_snapshot(&service.snapshot()).unwrap();
+        let [fresh, restored] = [service, restored].map(|service| {
+            let crate::catalog::Catalog::Stac {
+                service, entries, ..
+            } = crate::catalog::Catalog::stac(service).unwrap()
+            else {
+                unreachable!()
+            };
+            let served = |(key, (index, band)): (Vec<String>, (usize, usize))| {
+                format!("{}={}#{band}", key[3], service.assets()[index].asset)
+            };
+            entries.into_iter().map(served).collect::<Vec<_>>()
+        });
+        assert_eq!(restored, fresh);
+        fresh
+    }
+    #[test]
+    fn single_band_assets_keep_their_keys() {
+        let named = json!([{"name":"B04","eo:common_name":"red"}]);
+        for (assets, expected) in [
+            (json!({"B04":{"eo:common_name":"red"}}), &["B04"][..]),
+            (json!({"B04":{"bands":named}}), &["B04"]),
+            (
+                json!({"B04":{"bands":named},"overview":{"bands":named,"roles":["overview"]}}),
+                &["B04", "overview"],
+            ),
+        ] {
+            assert_eq!(keys("1.1.0", Value::Null, assets).unwrap(), expected);
+        }
+        for legacy in [
+            json!([{"common_name":"red"}]),
+            json!([{"name":"B04","common_name":"red"}]),
+        ] {
+            for version in ["1.0.0", "1.1.0"] {
+                let assets = json!({"B04":{"eo:bands":legacy}});
+                assert_eq!(keys(version, Value::Null, assets).unwrap(), ["red"]);
+                let unified = json!([{"name":"B04","eo:common_name":"nir"}]);
+                let assets = json!({"B04":{"eo:bands":legacy,"bands":unified}});
+                assert_eq!(keys(version, Value::Null, assets).unwrap(), ["red"]);
+            }
+            let assets = json!({"B04":{"eo:bands":legacy},"overview":{"eo:bands":legacy}});
+            assert_eq!(
+                keys("1.0.0", Value::Null, assets).unwrap(),
+                ["B04", "overview"]
+            );
+        }
+    }
+    #[test]
+    fn item_bands_describe_assets_without_their_own() {
+        let declared = json!([{"eo:common_name":"red"},{"eo:common_name":"green","raster:scale":0.1,"raster:offset":-2}]);
+        let asset_level = layout(
+            "1.1.0",
+            Value::Null,
+            json!({"red":{"nodata":0,"bands":declared}}),
+        );
+        let item_level = layout("1.1.0", declared.clone(), json!({"red":{"nodata":0}}));
+        let expected = json!([
+            {"band":1,"name":null,"common_name":"red","scale":1.0,"offset":0.0,"nodata":0},
+            {"band":2,"name":null,"common_name":"green","scale":0.1,"offset":-2.0,"nodata":0},
+        ]);
+        for value in [asset_level, item_level.clone()] {
+            assert_eq!(bands(&value).unwrap(), expected);
+            assert_eq!(dataset_keys(&[value]).unwrap(), ["green", "red"]);
+        }
+        let assets = json!({"a":{"bands":[{"eo:common_name":"nir"},{"eo:common_name":"swir16"}]},"b":{"eo:bands":[{"common_name":"blue"}]},"c":{}});
+        assert_eq!(
+            keys("1.1.0", declared.clone(), assets).unwrap(),
+            ["blue", "green", "nir", "red", "swir16"]
+        );
+        // Item bands describe each asset whole, so single-band assets share every name.
+        assert_eq!(
+            keys("1.1.0", declared.clone(), json!({"green":{},"red":{}})).unwrap(),
+            ["green.green", "green.red", "red.green", "red.red"]
+        );
+        let own = json!({"green":{"bands":[{"eo:common_name":"green"}]},"red":{"bands":[{"eo:common_name":"red"}]}});
+        assert_eq!(
+            keys("1.1.0", declared.clone(), own).unwrap(),
+            ["green", "red"]
+        );
+        assert_eq!(
+            keys("1.0.0", declared, json!({"image":{}})).unwrap(),
+            ["image"]
+        );
+        let lone = json!([{"name":"B04","eo:common_name":"red"}]);
+        assert_eq!(
+            keys("1.1.0", lone, json!({"B04":{},"overview":{}})).unwrap(),
+            ["B04", "overview"]
+        );
+        let mut invalid = item_level;
+        invalid["properties"]["bands"] = json!([]);
+        assert_eq!(
+            bands(&invalid).err().unwrap(),
+            "invalid STAC band descriptors"
+        );
+    }
+    #[test]
+    fn shared_band_names_use_identifiers() {
+        let b = |name: &str, common_name: &str| json!({"name":name,"eo:common_name":common_name});
+        let rgb = json!([b("B04", "red"), b("B03", "green"), b("B02", "blue")]);
+        assert_eq!(
+            keys(
+                "1.1.0",
+                Value::Null,
+                json!({"visual":{"bands":rgb},"overview":{"bands":rgb}})
+            )
+            .unwrap(),
+            [
+                "overview.B02",
+                "overview.B03",
+                "overview.B04",
+                "visual.B02",
+                "visual.B03",
+                "visual.B04"
+            ]
+        );
+        assert_eq!(
+            keys(
+                "1.1.0",
+                Value::Null,
+                json!({"visual":{"bands":rgb},"red":{}})
+            )
+            .unwrap(),
+            ["blue", "green", "red", "visual.B04"]
+        );
+        // A packed band without a name falls back to its common name.
+        let edges = json!([b("B05", "rededge"), b("B06", "rededge"), {"eo:common_name":"rededge"}, b("B08", "nir")]);
+        assert_eq!(
+            keys("1.1.0", Value::Null, json!({"cog":{"bands":edges}})).unwrap(),
+            ["cog.B05", "cog.B06", "cog.rededge", "nir"]
+        );
+        let a = layout(
+            "1.1.0",
+            Value::Null,
+            json!({"cog":{"bands":[b("B04", "red"), b("B03", "green")]}}),
+        );
+        let mut other = a.clone();
+        other["id"] = json!("b");
+        assert_eq!(
+            dataset_keys(&[a, other]).unwrap(),
+            ["green", "red", "green", "red"]
+        );
+        // Bands that only `bands` names still load, unlike the same `eo:bands` declarations.
+        let eo = |name: &str, common_name: &str| json!({"name":name,"common_name":common_name});
+        for (bands, legacy, expected, message) in [
+            (
+                json!([b("B05", "rededge"), b("B05", "rededge")]),
+                json!([eo("B05", "rededge"), eo("B05", "rededge")]),
+                &["cog.B05", "cog.B05.2"][..],
+                "duplicate STAC logical dataset keys; supply distinct band names",
+            ),
+            (
+                json!([{}, b("B02", "blue"), {}]),
+                json!([{}, eo("B02", "blue"), {}]),
+                &["blue", "cog.1", "cog.3"],
+                "multiband STAC assets require unique logical band names",
+            ),
+        ] {
+            let assets = json!({"cog":{"bands":bands}});
+            assert_eq!(keys("1.1.0", Value::Null, assets).unwrap(), expected);
+            let assets = json!({"cog":{"eo:bands":legacy}});
+            assert_eq!(keys("1.1.0", Value::Null, assets).err().unwrap(), message);
+        }
+        // An identifier never takes another band's unique name.
+        let legacy = json!([{"name":"B04","common_name":"red"}]);
+        let assets = json!({"B04":{"eo:bands":legacy},"overview":{"eo:bands":legacy},"third":{"eo:bands":[{"common_name":"B04"}]}});
+        for version in ["1.0.0", "1.1.0"] {
+            assert_eq!(
+                keys(version, Value::Null, assets.clone()).err().unwrap(),
+                "duplicate STAC logical dataset keys; supply distinct band names"
+            );
+        }
+    }
+    #[test]
+    fn added_bands_leave_existing_keys() {
+        let b = |name: &str, common_name: &str| json!({"name":name,"eo:common_name":common_name});
+        let packed = json!({"bands":[b("B04", "red"), b("B03", "green")]});
+        let alias = json!({"eo:bands":[{"name":"B04","common_name":"red"}]});
+        // A legacy alias keeps its key beside a packed band with the same common name.
+        let expected = ["green=visual#2", "red=B04#1", "visual.B04=visual#1"];
+        let assets = json!({"visual":packed,"B04":alias});
+        assert_eq!(targets(Value::Null, assets), expected);
+        let assets = json!({"visual":{},"B04":alias});
+        assert_eq!(targets(packed["bands"].clone(), assets), expected);
+        // An added band does not take a name that existing bands share either.
+        assert_eq!(
+            targets(
+                Value::Null,
+                json!({"visual":packed,"B04":alias,"overview":alias})
+            ),
+            [
+                "B04=B04#1",
+                "green=visual#2",
+                "overview=overview#1",
+                "visual.B04=visual#1"
+            ]
+        );
+        // An identifier that is already a key takes the first free counter.
+        assert_eq!(
+            targets(
+                Value::Null,
+                json!({"visual":packed,"red":{},"visual.B04":{},"visual.B04.2":{}})
+            ),
+            [
+                "green=visual#2",
+                "red=red#1",
+                "visual.B04=visual.B04#1",
+                "visual.B04.2=visual.B04.2#1",
+                "visual.B04.3=visual#1"
+            ]
+        );
+        // Packed `eo:bands` names keep their keys wherever their asset sorts.
+        let legacy = json!({"eo:bands":[{"common_name":"red"},{"common_name":"nir"}]});
+        for (assets, expected) in [
+            (
+                json!({"legacy":legacy,"visual":packed}),
+                [
+                    "green=visual#2",
+                    "nir=legacy#2",
+                    "red=legacy#1",
+                    "visual.B04=visual#1",
+                ],
+            ),
+            (
+                json!({"a":packed,"z":legacy}),
+                ["a.B04=a#1", "green=a#2", "nir=z#2", "red=z#1"],
+            ),
+        ] {
+            assert_eq!(targets(Value::Null, assets), expected);
+        }
+        // An asset declared both ways keeps the `eo:bands` names of the positions they cover.
+        let both = json!({"eo:bands":[{"common_name":"red"},{}],"bands":[b("B04", "nir"), b("B8A", "rededge")]});
+        assert_eq!(
+            targets(Value::Null, json!({"visual":both,"other":packed})),
+            [
+                "green=other#2",
+                "other.B04=other#1",
+                "red=visual#1",
+                "rededge=visual#2"
+            ]
+        );
+    }
+    #[test]
+    fn bundled_examples_keep_their_keys() {
+        for (file, expected) in [
+            ("lagoon-stac.json", &["red"][..]),
+            ("lagoon-green-stac.json", &["green"]),
+            (
+                "lagoon-multispectral-stac.json",
+                &["blue", "green", "nir", "red"],
+            ),
+        ] {
+            let path = format!("{}/docs/examples/data/{file}", env!("CARGO_MANIFEST_DIR"));
+            let item = serde_json::from_str(&std::fs::read_to_string(path).unwrap()).unwrap();
+            assert_eq!(dataset_keys(&[item]).unwrap(), expected, "{file}");
+        }
     }
 }

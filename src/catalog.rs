@@ -73,7 +73,8 @@ impl Catalog {
                 description: String::new(),
             })
             .to_vec();
-        let mut entries = BTreeMap::new();
+        let mut bands = Vec::new();
+        let mut names = BTreeMap::new();
         for (index, asset) in service.assets().iter().enumerate() {
             let collection = if asset.collection.is_empty() {
                 "~".into()
@@ -82,6 +83,14 @@ impl Catalog {
             } else {
                 asset.collection.clone()
             };
+            let key = |last: String| {
+                vec![
+                    collection.clone(),
+                    asset.datetime.clone(),
+                    asset.item.clone(),
+                    last,
+                ]
+            };
             for band in &asset.bands {
                 let name = band
                     .common_name
@@ -89,20 +98,60 @@ impl Catalog {
                     .or(band.name.as_ref())
                     .filter(|s| !s.is_empty())
                     .cloned()
-                    .or_else(|| (asset.bands.len() == 1).then(|| asset.asset.clone()))
-                    .ok_or("multiband STAC assets require unique logical band names")?;
-                let values = vec![
-                    collection.clone(),
-                    asset.datetime.clone(),
-                    asset.item.clone(),
-                    name,
-                ];
-                if entries.insert(values, (index, band.band)).is_some() {
-                    return Err(
-                        "duplicate STAC logical dataset keys; supply distinct band names".into(),
-                    );
+                    .or_else(|| (asset.bands.len() == 1).then(|| asset.asset.clone()));
+                if name.is_none() && !band.added {
+                    return Err("multiband STAC assets require unique logical band names".into());
                 }
+                // STAC keeps asset keys and band names unique, unlike common names.
+                let id = if asset.bands.len() == 1 {
+                    asset.asset.clone()
+                } else {
+                    let label = band
+                        .name
+                        .clone()
+                        .filter(|s| !s.is_empty())
+                        .or_else(|| name.clone())
+                        .unwrap_or_else(|| band.band.to_string());
+                    format!("{}.{label}", asset.asset)
+                };
+                let name = name.map(&key);
+                if let Some(name) = &name {
+                    // Tiers count apart, so an added band never makes an existing name shared.
+                    names.entry(name.clone()).or_insert([0, 0])[usize::from(band.added)] += 1;
+                }
+                bands.push((band.added, name, key(id), (index, band.band)));
             }
+        }
+        // Keys from `eo:bands` and asset keys go first, so no added band takes or renames one.
+        bands.sort_by_key(|band| band.0);
+        let mut entries = BTreeMap::new();
+        let mut generated = Vec::new();
+        for (added, name, id, target) in bands {
+            // A shared logical name is withheld so no band silently claims it.
+            let name = name.filter(|name| {
+                if added {
+                    names[name] == [0, 1] && !entries.contains_key(name)
+                } else {
+                    names[name][0] == 1
+                }
+            });
+            if added && name.is_none() {
+                generated.push((id, target));
+            } else if entries.insert(name.unwrap_or(id), target).is_some() {
+                return Err(
+                    "duplicate STAC logical dataset keys; supply distinct band names".into(),
+                );
+            }
+        }
+        // An added band never stops an Item from loading, so a taken identifier gets a counter.
+        for (mut id, target) in generated {
+            let stem = id[3].clone();
+            let mut count = 1;
+            while entries.contains_key(&id) {
+                count += 1;
+                id[3] = format!("{stem}.{count}");
+            }
+            entries.insert(id, target);
         }
         Ok(Self::Stac {
             service,
