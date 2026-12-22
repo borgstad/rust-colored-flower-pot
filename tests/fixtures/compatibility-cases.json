@@ -11,6 +11,7 @@
     "python.wsgi-entrypoint",
     "storage.unchanged-format-and-rasters",
     "storage.unsupported-format-write-fence",
+    "storage.older-catalog-read-only",
     "storage.remote-catalog-readonly",
     "profile.native-api-and-cli",
     "cli.all-workflows-and-migration-dry-run"
